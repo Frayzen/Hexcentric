@@ -1,5 +1,5 @@
 #include "Flooder.hpp"
-#include "QuadMesh.hpp"
+#include "CellMesh.hpp"
 #include "QuadMeshAdjacency.hpp"
 
 #include <gtest/gtest.h>
@@ -18,7 +18,7 @@ QuadMesh strip()
             mesh.addPoint(Eigen::Vector3d(x, y, 0));
     auto p = [](int x, int y) { return static_cast<QuadMesh::PointId>(2 * x + y); };
     for (int x = 0; x < 3; ++x)
-        mesh.addQuad({p(x, 0), p(x + 1, 0), p(x + 1, 1), p(x, 1)}, x);
+        mesh.addCell({p(x, 0), p(x + 1, 0), p(x + 1, 1), p(x, 1)}, x);
     return mesh;
 }
 
@@ -28,9 +28,9 @@ TEST(QuadMesh, StoresPointsQuadsAndGroups)
 {
     const QuadMesh mesh = strip();
     EXPECT_EQ(mesh.pointCount(), 8u);
-    EXPECT_EQ(mesh.quadCount(), 3u);
+    EXPECT_EQ(mesh.cellCount(), 3u);
     EXPECT_EQ(mesh.group(2), 2);
-    EXPECT_TRUE(mesh.point(mesh.quad(1)[1]).isApprox(Eigen::Vector3d(2, 0, 0)));
+    EXPECT_TRUE(mesh.point(mesh.cell(1)[1]).isApprox(Eigen::Vector3d(2, 0, 0)));
 }
 
 TEST(QuadMesh, Clear)
@@ -45,14 +45,14 @@ TEST(QuadMeshAdjacency, SharedEdges)
 {
     const QuadMesh mesh = strip();
     const QuadMeshAdjacency adj(mesh);
-    std::set<QuadMesh::QuadId> n1;
-    adj.forEachNeighbour(1, [&](QuadMesh::QuadId n, QuadMesh::PointId, QuadMesh::PointId) {
+    std::set<QuadMesh::CellId> n1;
+    adj.forEachNeighbour(1, [&](QuadMesh::CellId n, QuadMesh::PointId, QuadMesh::PointId) {
         n1.insert(n);
     });
-    EXPECT_EQ(n1, (std::set<QuadMesh::QuadId>{0, 2}));
+    EXPECT_EQ(n1, (std::set<QuadMesh::CellId>{0, 2}));
 
     int n0 = 0;
-    adj.forEachNeighbour(0, [&](QuadMesh::QuadId, QuadMesh::PointId, QuadMesh::PointId) { ++n0; });
+    adj.forEachNeighbour(0, [&](QuadMesh::CellId, QuadMesh::PointId, QuadMesh::PointId) { ++n0; });
     EXPECT_EQ(n0, 1);
 }
 

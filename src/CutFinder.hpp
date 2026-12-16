@@ -3,50 +3,53 @@
 #include "Cubifier.hpp"
 #include "VoxelMeshCutter.hpp"
 
-#include <array>
 #include <vector>
 
+/// How findCutCandidate() orders the axes to cut along.
+enum class AxisRule
+{
+    ClusterThinnest,      ///< smallest side of the cluster's bounding box first
+    CenterDistance,       ///< largest |worstUvw - 0.5| first
+    Distortion,           ///< smallest stretch (most squeezed) first
+    ParametricSeparation, ///< largest |nodeUvw - worstUvw| first
+};
+
 /// Where the next cut should go, from the cut heuristic of every primary
-/// region's parametrization.
+/// region (doc/algorithm.typ, "Next cut").
 struct CutCandidate
 {
-    /// Heuristic threshold: the `quantile` of all finite cutHeuristic()
-    /// values. Hexahedra at or below it are "low".
+    /// The quantile of all finite heuristics: hexahedra at or below it are "low".
     double threshold = 0.0;
-    /// The largest cluster of low hexahedra: their voxels, connected through
-    /// faces (across primary regions too). Ties go to the cluster holding
-    /// the lowest voxel id.
+    /// The largest face-connected cluster of low voxels (ties: the one
+    /// holding the lowest voxel id), its bounding box size and barycenter.
     std::vector<VoxelId> cluster;
-    /// The cluster's barycenter (mean of its voxel centers), in world space.
+    VoxelMesh::Index3 clusterSize = VoxelMesh::Index3::Zero();
     VoxelMesh::Vec3 barycenter = VoxelMesh::Vec3::Zero();
 
-    /// The cluster's voxel closest to the barycenter (which may lie outside
-    /// the cluster): where the cut is aimed. Its Cubifier (index in the list
-    /// given), hexahedron and heuristic.
+    /// The cluster's voxel closest to the barycenter, with its Cubifier (index
+    /// in the list given), hexahedron and heuristic.
     VoxelId worst = EMPTY_VOXEL;
     std::size_t cubifier = 0;
     int hex = -1;
     double heuristic = 0.0;
-    /// The dual region containing `worst`, and its node (a grid corner).
+    /// The dual region of `worst` and its node.
     const MeshRegion* dual = nullptr;
     VoxelMesh::Index3 node = VoxelMesh::Index3::Zero();
-    /// The voxel of `dual` closest to the midpoint between the center of
-    /// `worst` and the node: where to cut.
+    /// The voxel of `dual` closest to the midpoint between `worst` and the node.
     VoxelId seed = EMPTY_VOXEL;
-    /// Axes to cut along, best first: those allowed at `seed`
-    /// (VoxelMeshCutter::canCut), by decreasing component of the vector from
-    /// the worst voxel's center to the node. A cut normal to the largest one
-    /// best separates the worst voxel from the node. Ties keep X, Y, Z order.
+    /// (u, v, w) of the center of `worst`'s hexahedron, and of the node.
+    VoxelMesh::Vec3 worstUvw = VoxelMesh::Vec3::Zero();
+    VoxelMesh::Vec3 nodeUvw = VoxelMesh::Vec3::Zero();
+    /// Per axis: mean over the cluster of the length of the column of
+    /// d(u, v, w) / dx (Cubifier::mapJacobian).
+    VoxelMesh::Vec3 stretch = VoxelMesh::Vec3::Zero();
+    /// Axes allowed at `seed` (VoxelMeshCutter::canCut), best first by the
+    /// AxisRule; ties keep X, Y, Z order.
     std::vector<Axis> axes;
 };
 
-/// Finds the next cut candidate. Returns a candidate with hex == -1 if no
-/// hexahedron has a finite heuristic (or there are no Cubifiers).
-///
-/// `quantile`, in [0, 1], sets which hexahedra count as low (see
-/// CutCandidate::threshold): 0 keeps only the lowest value(s). Throws
-/// std::invalid_argument outside [0, 1].
-///
+/// Returns a candidate with hex == -1 if no hexahedron has a finite
+/// heuristic. Throws std::invalid_argument if `quantile` is not in [0, 1].
 /// The cubifiers must come from `cutter`'s current primary regions.
 CutCandidate findCutCandidate(const VoxelMeshCutter& cutter, const std::vector<Cubifier>& cubifiers,
-                              double quantile = 0.05);
+                              double quantile = 0.05, AxisRule rule = AxisRule::ClusterThinnest);

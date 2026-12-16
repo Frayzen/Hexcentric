@@ -63,14 +63,14 @@ TEST(VoxelMeshCutter, CutFacesAreQuadsGroupedByCut)
     cutter.cut(mesh.id(3, 1, 1), Axis::Y);
     cutter.cut(mesh.id(3, 1, 1), Axis::Z);
     const QuadMesh& cuts = cutter.cuts();
-    EXPECT_EQ(cuts.quadCount(), 16u + 32u + 32u);
+    EXPECT_EQ(cuts.cellCount(), 16u + 32u + 32u);
     EXPECT_EQ(cuts.pointCount(), 97u); // shared points
     int perCut[3] = {};
-    for (std::size_t q = 0; q < cuts.quadCount(); ++q)
+    for (std::size_t q = 0; q < cuts.cellCount(); ++q)
     {
-        const int g = cuts.group(static_cast<QuadMesh::QuadId>(q));
+        const int g = cuts.group(static_cast<QuadMesh::CellId>(q));
         ++perCut[g];
-        EXPECT_EQ(test::quadSide(cuts, static_cast<QuadMesh::QuadId>(q)),
+        EXPECT_EQ(test::quadSide(cuts, static_cast<QuadMesh::CellId>(q)),
                   2 * static_cast<int>(cutter.cutAxis(g)) + 1); // normals along +axis
     }
     EXPECT_EQ(perCut[0], 16);

@@ -1,6 +1,5 @@
 #include "Export.hpp"
-#include "PolylineExporter.hpp"
-#include "QuadMeshExporter.hpp"
+#include "MeshExporter.hpp"
 #include "TestUtils.hpp"
 #include "VoxelExporter.hpp"
 
@@ -72,14 +71,14 @@ TEST(Export, QuadMeshWithFields)
     QuadMesh quads;
     for (int i = 0; i < 4; ++i)
         quads.addPoint(Eigen::Vector3d(i & 1, i >> 1, 0));
-    quads.addQuad({0, 1, 3, 2}, 7);
-    writeQuadMesh(quads, dir.file("q.vtu"), "g", {CellField("vec", {1, 2, 3}, 3)});
+    quads.addCell({0, 1, 3, 2}, 7);
+    writeCellMesh(quads, dir.file("q.vtu"), "g", {IntField("vec", {1, 2, 3}, 3)});
     const auto grid = readVtu(dir.file("q.vtu"));
     EXPECT_EQ(grid->GetNumberOfCells(), 1);
     EXPECT_EQ(grid->GetCellType(0), VTK_QUAD);
     EXPECT_EQ(grid->GetCellData()->GetArray("g")->GetTuple1(0), 7);
     EXPECT_EQ(grid->GetCellData()->GetArray("vec")->GetNumberOfComponents(), 3);
-    EXPECT_THROW(writeQuadMesh(quads, dir.file("bad.vtu"), "g", {CellField("x", {1, 2})}),
+    EXPECT_THROW(writeCellMesh(quads, dir.file("bad.vtu"), "g", {IntField("x", {1, 2})}),
                  std::invalid_argument);
 }
 
@@ -87,7 +86,7 @@ TEST(Export, PointsAndPolylines)
 {
     TempDir dir;
     writePoints({Eigen::Vector3d::Zero(), Eigen::Vector3d::Ones()}, dir.file("p.vtu"),
-                {CellField("id", {0, 1})});
+                {IntField("id", {0, 1})});
     auto grid = readVtu(dir.file("p.vtu"));
     EXPECT_EQ(grid->GetNumberOfCells(), 2);
     EXPECT_EQ(grid->GetCellType(1), VTK_VERTEX);

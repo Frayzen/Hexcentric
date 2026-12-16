@@ -1,0 +1,36 @@
+#include "MeshExporter.hpp"
+
+namespace
+{
+
+void addFieldsAndWrite(VtuGrid& grid, const std::vector<IntField>& fields, const std::string& path)
+{
+    for (const IntField& field : fields)
+        grid.addCellField(field);
+    grid.write(path);
+}
+
+} // namespace
+
+void writePolylines(const std::vector<Polyline>& lines, const std::string& path,
+                    const std::vector<IntField>& fields)
+{
+    VtuGrid grid;
+    for (const Polyline& line : lines)
+    {
+        std::vector<vtkIdType> pointIds;
+        for (const Eigen::Vector3d& p : line)
+            pointIds.push_back(grid.addPoint(p));
+        grid.addCell(VTK_POLY_LINE, pointIds);
+    }
+    addFieldsAndWrite(grid, fields, path);
+}
+
+void writePoints(const std::vector<Eigen::Vector3d>& points, const std::string& path,
+                 const std::vector<IntField>& fields)
+{
+    VtuGrid grid;
+    for (const Eigen::Vector3d& p : points)
+        grid.addCell(VTK_VERTEX, {grid.addPoint(p)});
+    addFieldsAndWrite(grid, fields, path);
+}

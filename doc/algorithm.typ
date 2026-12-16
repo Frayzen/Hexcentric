@@ -144,13 +144,13 @@ along both other axes. The first cut does not use it (nothing is visible yet);
 automatic cuts do.
 
 = Primary regions <primary>
-#code("VoxelMeshCutter::computePrimaryRegions")
+#code("VoxelMeshCutter::computePrimaryRegions, src/PrimaryRegions.cpp")
 
 All-or-nothing: if any step throws `PrimaryRegionError`, the previous primary
 regions are kept (when called directly) or left empty (after a cut).
 
 == Dual region information
-#code("VoxelMeshCutter::dualInfo")
+#code("VoxelMeshCutter::dualInfo, src/PrimaryRegions.cpp")
 
 For each dual region:
 
@@ -309,9 +309,30 @@ place to cut.
 + *Node*: the node of the center voxel's dual region.
 + *Seed*: the voxel of that dual region closest to the midpoint between the
   center voxel and the node.
-+ *Axes*: those allowed at the seed (`canCut`), sorted by decreasing
-  component of the vector from the center voxel to the node: a cut normal to
-  the largest one best separates them.
++ *Stretch*: for each hexahedron of the cluster, $J = partial (u, v, w) \/ partial x$
+  at its center; column $a$ is how far the parametric position moves per unit
+  of world distance along axis $a$. The stretch of axis $a$ is the mean of the
+  length of that column over the cluster (lengths are averaged, not matrices,
+  so opposite orientations cannot cancel).
++ *Axes*: those allowed at the seed (`canCut`), ordered by an `AxisRule`:
+  - `ClusterThinnest` (default): by increasing size of the cluster's bounding
+    box (in voxels), so the cut plane contains the cluster's two longest
+    directions: a band of bad hexahedra lies in the cut plane.
+  - `CenterDistance`: by decreasing $|"center"_(u v w) - 0.5|$, the
+    center voxel's $(u, v, w)$ being the mean of its hexahedron's nodes: the
+    axis along which it is furthest from the middle of its primary region's
+    cube first.
+  - `Distortion`: by increasing stretch, the axis along which the cluster is
+    most squeezed (much world space mapped to little parametric space) first.
+    A cut normal to it adds a box boundary across it, so each side maps to a
+    whole cube again.
+  - `ParametricSeparation`: by decreasing
+  $|"node"_(u v w) - "center"_(u v w)|$, the center's $(u, v, w)$ being the
+  mean of its hexahedron's nodes and the node's its cube corner: the axis best
+  separating them along the box structure.
+
+  The seed is chosen before the axes, so an axis not allowed at the seed (no
+  linked neighbour one step along it) is skipped even if it ranks first.
 
 = The loop <loop>
 #code("src/main.cpp")

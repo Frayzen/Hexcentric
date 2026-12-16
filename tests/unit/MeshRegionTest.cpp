@@ -44,11 +44,11 @@ TEST(MeshRegionBoundaries, CubeSkin)
     MeshRegion region(mesh, {0, 1, 2, 3, 4, 5, 6, 7});
     const auto& skin = region.boundaries();
     EXPECT_EQ(&skin.region(), &region);
-    EXPECT_EQ(skin.quadCount(), 24u);
+    EXPECT_EQ(skin.cellCount(), 24u);
     EXPECT_EQ(skin.pointCount(), 26u);
     EXPECT_LT(areaSum(skin).norm(), 1e-12);
-    for (std::size_t q = 0; q < skin.quadCount(); ++q)
-        EXPECT_EQ(skin.group(static_cast<QuadMesh::QuadId>(q)), MeshRegionBoundaries::Surface);
+    for (std::size_t q = 0; q < skin.cellCount(); ++q)
+        EXPECT_EQ(skin.group(static_cast<QuadMesh::CellId>(q)), MeshRegionBoundaries::Surface);
 }
 
 TEST(MeshRegionBoundaries, NormalsPointOutward)
@@ -57,7 +57,7 @@ TEST(MeshRegionBoundaries, NormalsPointOutward)
     MeshRegion region(mesh, {0, 1, 2, 3, 4, 5, 6, 7});
     const auto& skin = region.boundaries();
     const Eigen::Vector3d center(1, 1, 1);
-    for (const auto& f : skin.quads())
+    for (const auto& f : skin.cells())
     {
         const Eigen::Vector3d a = skin.point(f[0]), b = skin.point(f[1]), c = skin.point(f[2]);
         EXPECT_GT((b - a).cross(c - a).dot((a + c) / 2 - center), 0.0);
@@ -69,10 +69,10 @@ TEST(MeshRegionBoundaries, InterfaceWithRestOfMesh)
     const VoxelMesh mesh = makeBox(2, 1, 1);
     MeshRegion left(mesh, {mesh.id(0, 0, 0)});
     const auto& skin = left.boundaries();
-    ASSERT_EQ(skin.quadCount(), 6u);
+    ASSERT_EQ(skin.cellCount(), 6u);
     int interfaces = 0;
-    for (std::size_t q = 0; q < skin.quadCount(); ++q)
-        interfaces += skin.group(static_cast<QuadMesh::QuadId>(q)) == MeshRegionBoundaries::Interface;
+    for (std::size_t q = 0; q < skin.cellCount(); ++q)
+        interfaces += skin.group(static_cast<QuadMesh::CellId>(q)) == MeshRegionBoundaries::Interface;
     EXPECT_EQ(interfaces, 1);
 }
 
@@ -93,7 +93,7 @@ TEST(MeshRegionBoundaries, CachedAndDroppedOnEdit)
     const MeshRegionBoundaries* first = &region.boundaries();
     EXPECT_EQ(&region.boundaries(), first);
     region.voxels().pop_back();
-    EXPECT_EQ(region.boundaries().quadCount(), 24u); // a missing corner voxel: 3 out, 3 in
+    EXPECT_EQ(region.boundaries().cellCount(), 24u); // a missing corner voxel: 3 out, 3 in
 }
 
 TEST(MeshRegionBoundaries, EmptyRegionHasNoSkin)

@@ -30,13 +30,14 @@ find_package(VTK REQUIRED COMPONENTS
 
 # Everything but main(), shared by the application and the tests.
 add_library(hexcentric_core STATIC
+  src/VtuGrid.cpp
+  src/MeshExporter.cpp
   src/VoxelExporter.cpp
-  src/VoxelMeshLoader.cpp
-  src/VoxelMeshCutter.cpp
-  src/QuadMeshExporter.cpp
-  src/MeshRegionBoundaries.cpp
   src/RegionExporter.cpp
-  src/PolylineExporter.cpp
+  src/VoxelMeshLoader.cpp
+  src/MeshRegionBoundaries.cpp
+  src/VoxelMeshCutter.cpp
+  src/PrimaryRegions.cpp
   src/Export.cpp
   src/Cubifier.cpp
   src/CutFinder.cpp

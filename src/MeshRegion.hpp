@@ -9,16 +9,9 @@
 #include <utility>
 #include <vector>
 
-/// A set of voxels of a VoxelMesh, with any number of child regions.
-///
-/// Regions form a tree: each region owns its children. All regions of a tree
-/// refer to the same mesh, which must outlive them.
-///
-/// boundaries() gives the region's skin, computed on first use and kept until
-/// the voxels are edited.
-///
-///     MeshRegion root(mesh, flooder.flood(seed));
-///     MeshRegion& part = root.addChild({id0, id1, id2});
+/// A set of voxels of a VoxelMesh, owning any number of child regions (a
+/// tree). The mesh must outlive the regions. boundaries() is the region's
+/// skin, cached until the voxels are edited.
 class MeshRegion
 {
 public:
@@ -29,11 +22,9 @@ public:
     {
     }
 
-    // Regions are owned in place by their parent: no copies.
     MeshRegion(const MeshRegion&) = delete;
     MeshRegion& operator=(const MeshRegion&) = delete;
-    /// The skin is dropped (it refers to the moved-from region) and rebuilt
-    /// on demand.
+    /// The cached skin refers to `other`: it is dropped.
     MeshRegion(MeshRegion&& other) noexcept
         : mesh_(other.mesh_),
           voxels_(std::move(other.voxels_)),
@@ -41,14 +32,13 @@ public:
     {
         other.boundaries_.reset();
     }
-    MeshRegion& operator=(MeshRegion&&) = delete; // the mesh reference can't be reseated
+    MeshRegion& operator=(MeshRegion&&) = delete;
 
     const VoxelMesh& mesh() const { return mesh_; }
 
     // --- Voxels -------------------------------------------------------------
 
-    /// Editable voxels. Drops the cached boundaries, so get this reference
-    /// again after calling boundaries().
+    /// Editable voxels; drops the cached boundaries.
     std::vector<VoxelId>& voxels()
     {
         boundaries_.reset();
@@ -61,7 +51,6 @@ public:
 
     // --- Boundaries ---------------------------------------------------------
 
-    /// The region's skin. Computed on first call, then cached.
     const MeshRegionBoundaries& boundaries() const
     {
         if (!boundaries_)
@@ -71,7 +60,6 @@ public:
 
     // --- Children -----------------------------------------------------------
 
-    /// Creates a child region on the same mesh and returns it.
     MeshRegion& addChild(std::vector<VoxelId> voxels = {})
     {
         children_.push_back(std::make_unique<MeshRegion>(mesh_, std::move(voxels)));

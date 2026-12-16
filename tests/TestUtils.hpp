@@ -1,6 +1,6 @@
 #pragma once
 
-#include "QuadMesh.hpp"
+#include "CellMesh.hpp"
 #include "VoxelMesh.hpp"
 #include "VoxelMeshCutter.hpp"
 
@@ -112,20 +112,15 @@ inline void writeTetBlock(const std::string& path, int nx, int ny, int nz,
 inline Eigen::Vector3d areaSum(const QuadMesh& q)
 {
     Eigen::Vector3d s = Eigen::Vector3d::Zero();
-    for (const auto& f : q.quads())
+    for (const auto& f : q.cells())
         s += 0.5 * (q.point(f[2]) - q.point(f[0])).cross(q.point(f[3]) - q.point(f[1]));
     return s;
 }
 
 /// Axis-aligned side a quad faces: 2 * axis + (normal points to +axis).
-inline int quadSide(const QuadMesh& s, QuadMesh::QuadId q)
+inline int quadSide(const QuadMesh& s, QuadMesh::CellId q)
 {
-    const auto& f = s.quad(q);
-    const Eigen::Vector3d n =
-        (s.point(f[1]) - s.point(f[0])).cross(s.point(f[3]) - s.point(f[0]));
-    Eigen::Index a;
-    n.cwiseAbs().maxCoeff(&a);
-    return static_cast<int>(2 * a + (n[a] > 0 ? 1 : 0));
+    return dominantSide(quadNormal(s, q));
 }
 
 /// Checks what a VoxelMeshCutter guarantees about its dual regions, whatever
@@ -195,9 +190,9 @@ inline ::testing::AssertionResult dualInvariants(VoxelMeshCutter& cutter)
             if (mesh.neighbour(v, static_cast<Axis>(a), +1) != EMPTY_VOXEL &&
                 !cutter.isLinked(v, static_cast<Axis>(a), +1))
                 ++cutLinks;
-    if (cutLinks != cutter.cuts().quadCount())
+    if (cutLinks != cutter.cuts().cellCount())
         return ::testing::AssertionFailure() << cutLinks << " cut links but "
-                                             << cutter.cuts().quadCount() << " cut quads";
+                                             << cutter.cuts().cellCount() << " cut quads";
 
     return ::testing::AssertionSuccess();
 }
@@ -258,7 +253,7 @@ inline ::testing::AssertionResult primaryInvariants(const VoxelMeshCutter& cutte
 
         // One side per skin quad, and all 6 sides used.
         const auto& skin = primary.region->boundaries();
-        if (primary.skinFaces.size() != skin.quadCount())
+        if (primary.skinFaces.size() != skin.cellCount())
             return ::testing::AssertionFailure() << "skinFaces size mismatch in primary " << p;
         std::set<int> sides(primary.skinFaces.begin(), primary.skinFaces.end());
         if (!primary.region->empty() && sides.size() != 6)

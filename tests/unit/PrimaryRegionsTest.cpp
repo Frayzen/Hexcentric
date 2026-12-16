@@ -144,8 +144,8 @@ TEST(PrimaryRegions, SidesOfBoxesFollowNormals)
     for (const auto& p : cutter.primaryRegions())
     {
         const auto& skin = p.region->boundaries();
-        for (std::size_t q = 0; q < skin.quadCount(); ++q)
-            EXPECT_EQ(p.skinFaces[q], quadSide(skin, static_cast<QuadMesh::QuadId>(q)));
+        for (std::size_t q = 0; q < skin.cellCount(); ++q)
+            EXPECT_EQ(p.skinFaces[q], quadSide(skin, static_cast<QuadMesh::CellId>(q)));
     }
 }
 
@@ -166,10 +166,10 @@ TEST(PrimaryRegions, SidesComeFromEdgesNotNormals)
     const auto& p = cutter.primaryRegions()[0];
     const auto& skin = p.region->boundaries();
     int bump = 0;
-    for (std::size_t q = 0; q < skin.quadCount(); ++q)
+    for (std::size_t q = 0; q < skin.cellCount(); ++q)
     {
         double z = 0;
-        for (const auto v : skin.quad(static_cast<QuadMesh::QuadId>(q)))
+        for (const auto v : skin.cell(static_cast<QuadMesh::CellId>(q)))
             z += skin.point(v)[2] / 4;
         if (z > 4.0 + 1e-9)
         {

@@ -1,115 +1,196 @@
 #include "CutFinder.hpp"
 
+#include "Flooder.hpp"
+#include "PerVoxel.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <queue>
 #include <stdexcept>
 
+namespace
+{
+
+using Vec3 = VoxelMesh::Vec3;
+
+struct HexOfVoxel
+{
+    std::size_t cubifier = 0;
+    int hex = -1;
+};
+
+struct VoxelHeuristics
+{
+    PerVoxel<double> value;
+    PerVoxel<HexOfVoxel> hexOf;
+    std::vector<double> finiteValues;
+};
+
+VoxelHeuristics heuristicPerVoxel(const VoxelMesh& mesh, const std::vector<Cubifier>& cubifiers)
+{
+    VoxelHeuristics heuristics{PerVoxel<double>(mesh, std::numeric_limits<double>::infinity()),
+                               PerVoxel<HexOfVoxel>(mesh), {}};
+    for (std::size_t c = 0; c < cubifiers.size(); ++c)
+    {
+        const std::vector<double> perHex = cubifiers[c].cutHeuristic();
+        for (std::size_t hex = 0; hex < perHex.size(); ++hex)
+        {
+            const VoxelId v = cubifiers[c].hexVoxels()[hex];
+            heuristics.value[v] = perHex[hex];
+            heuristics.hexOf[v] = HexOfVoxel{c, static_cast<int>(hex)};
+            if (std::isfinite(perHex[hex]))
+                heuristics.finiteValues.push_back(perHex[hex]);
+        }
+    }
+    return heuristics;
+}
+
+double quantileOf(std::vector<double> values, double quantile)
+{
+    const auto k = static_cast<std::size_t>(std::floor(quantile * static_cast<double>(values.size() - 1)));
+    std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(k), values.end());
+    return values[k];
+}
+
+std::vector<VoxelId> largestLowCluster(const VoxelMesh& mesh, const PerVoxel<double>& value, double threshold)
+{
+    auto isLow = [&](VoxelId v) { return value[v] <= threshold; };
+    Flooder<VoxelMesh> flooder(mesh);
+    flooder.setFilter(isLow);
+
+    PerVoxel<char> inCluster(mesh, 0);
+    std::vector<VoxelId> largest;
+    for (VoxelId start = 0; start < mesh.voxelCount(); ++start)
+    {
+        if (inCluster[start] || !isLow(start))
+            continue;
+        const std::vector<VoxelId>& cluster = flooder.flood(start);
+        for (const VoxelId v : cluster)
+            inCluster[v] = 1;
+        if (cluster.size() > largest.size())
+            largest = cluster;
+    }
+    return largest;
+}
+
+Vec3 barycenterOf(const VoxelMesh& mesh, const std::vector<VoxelId>& voxels)
+{
+    Vec3 sum = Vec3::Zero();
+    for (const VoxelId v : voxels)
+        sum += mesh.voxelCenter(v);
+    return sum / static_cast<double>(voxels.size());
+}
+
+/// The first of `voxels` whose center is closest to `point`.
+VoxelId closestVoxel(const VoxelMesh& mesh, const std::vector<VoxelId>& voxels, const Vec3& point)
+{
+    VoxelId closest = EMPTY_VOXEL;
+    double closestDistance = std::numeric_limits<double>::infinity();
+    for (const VoxelId v : voxels)
+    {
+        const double distance = (mesh.voxelCenter(v) - point).squaredNorm();
+        if (distance < closestDistance)
+        {
+            closestDistance = distance;
+            closest = v;
+        }
+    }
+    return closest;
+}
+
+Vec3 hexCenterUvw(const Cubifier& cubifier, int hex)
+{
+    Vec3 sum = Vec3::Zero();
+    for (const int node : cubifier.hexes()[hex])
+        sum += cubifier.parametric()[node];
+    return sum / 8.0;
+}
+
+/// The cube corner of `dual` in the Cubifier's region; if `dual` is not one of
+/// its corners, the node's own (u, v, w), or else `fallback`.
+Vec3 nodeUvwIn(const Cubifier& cubifier, const MeshRegion* dual, const VoxelMesh::Index3& node,
+               const Vec3& fallback)
+{
+    const auto& duals = cubifier.cutter().primaryRegions()[cubifier.primaryIndex()].duals;
+    const auto corner = std::find(duals.begin(), duals.end(), dual);
+    if (corner != duals.end())
+        return VoxelMesh::cubeCornerOffset(static_cast<int>(corner - duals.begin())).cast<double>().matrix();
+
+    const auto& corners = cubifier.nodeCorners();
+    const auto it = std::find(corners.begin(), corners.end(), cubifier.cutter().mesh().cornerIndex(node));
+    return it != corners.end() ? cubifier.parametric()[static_cast<std::size_t>(it - corners.begin())] : fallback;
+}
+
+Vec3 meanStretch(const std::vector<VoxelId>& cluster, const PerVoxel<HexOfVoxel>& hexOf,
+                 const std::vector<Cubifier>& cubifiers)
+{
+    Vec3 sum = Vec3::Zero();
+    for (const VoxelId v : cluster)
+        sum += cubifiers[hexOf[v].cubifier].mapJacobian(hexOf[v].hex).colwise().norm().transpose();
+    return sum / static_cast<double>(cluster.size());
+}
+
+std::vector<Axis> rankAxes(const VoxelMeshCutter& cutter, const CutCandidate& candidate, AxisRule rule)
+{
+    std::vector<Axis> axes;
+    for (const Axis axis : allAxes)
+        if (cutter.canCut(candidate.seed, axis))
+            axes.push_back(axis);
+
+    const Vec3 separation = (candidate.nodeUvw - candidate.worstUvw).cwiseAbs();
+    const Vec3 offCenter = (candidate.worstUvw.array() - 0.5).abs().matrix();
+    std::stable_sort(axes.begin(), axes.end(), [&](Axis first, Axis second) {
+        const int a = axisIndex(first), b = axisIndex(second);
+        switch (rule)
+        {
+        case AxisRule::ClusterThinnest:
+            return candidate.clusterSize[a] < candidate.clusterSize[b];
+        case AxisRule::CenterDistance:
+            return offCenter[a] > offCenter[b];
+        case AxisRule::Distortion:
+            return candidate.stretch[a] < candidate.stretch[b];
+        case AxisRule::ParametricSeparation:
+            break;
+        }
+        return separation[a] > separation[b];
+    });
+    return axes;
+}
+
+} // namespace
+
 CutCandidate findCutCandidate(const VoxelMeshCutter& cutter, const std::vector<Cubifier>& cubifiers,
-                              double quantile)
+                              double quantile, AxisRule rule)
 {
     if (!(quantile >= 0.0 && quantile <= 1.0))
         throw std::invalid_argument("findCutCandidate: quantile must be in [0, 1]");
 
     const VoxelMesh& mesh = cutter.mesh();
-    const std::size_t voxelCount = static_cast<std::size_t>(mesh.voxelCount());
-    CutCandidate out;
+    const VoxelHeuristics heuristics = heuristicPerVoxel(mesh, cubifiers);
+    CutCandidate candidate;
+    if (heuristics.finiteValues.empty())
+        return candidate;
 
-    // 1. Heuristic per voxel (a voxel is in at most one primary region).
-    struct Source
-    {
-        std::size_t cubifier;
-        int hex;
-    };
-    std::vector<double> value(voxelCount, std::numeric_limits<double>::infinity());
-    std::vector<Source> source(voxelCount, Source{0, -1});
-    std::vector<double> finite;
-    for (std::size_t c = 0; c < cubifiers.size(); ++c)
-    {
-        const std::vector<double> h = cubifiers[c].cutHeuristic();
-        for (std::size_t i = 0; i < h.size(); ++i)
-        {
-            const auto v = static_cast<std::size_t>(cubifiers[c].hexVoxels()[i]);
-            value[v] = h[i];
-            source[v] = Source{c, static_cast<int>(i)};
-            if (std::isfinite(h[i]))
-                finite.push_back(h[i]);
-        }
-    }
-    if (finite.empty())
-        return out;
+    candidate.threshold = quantileOf(heuristics.finiteValues, quantile);
+    candidate.cluster = largestLowCluster(mesh, heuristics.value, candidate.threshold);
+    const auto [lo, hi] = mesh.bounds(candidate.cluster);
+    candidate.clusterSize = hi - lo;
+    candidate.barycenter = barycenterOf(mesh, candidate.cluster);
 
-    // 2. Threshold: the quantile of the finite values.
-    const auto k = static_cast<std::size_t>(std::floor(quantile * static_cast<double>(finite.size() - 1)));
-    std::nth_element(finite.begin(), finite.begin() + static_cast<std::ptrdiff_t>(k), finite.end());
-    out.threshold = finite[k];
+    candidate.worst = closestVoxel(mesh, candidate.cluster, candidate.barycenter);
+    candidate.cubifier = heuristics.hexOf[candidate.worst].cubifier;
+    candidate.hex = heuristics.hexOf[candidate.worst].hex;
+    candidate.heuristic = heuristics.value[candidate.worst];
 
-    // 3. Largest face-connected cluster of low voxels.
-    std::vector<char> seen(voxelCount, 0);
-    for (VoxelId start = 0; start < mesh.voxelCount(); ++start)
-    {
-        const auto s = static_cast<std::size_t>(start);
-        if (seen[s] || !(value[s] <= out.threshold))
-            continue;
-        std::vector<VoxelId> cluster{start};
-        seen[s] = 1;
-        for (std::size_t i = 0; i < cluster.size(); ++i)
-            mesh.forEachNeighbour(cluster[i], [&](VoxelId n) {
-                const auto ni = static_cast<std::size_t>(n);
-                if (!seen[ni] && value[ni] <= out.threshold)
-                {
-                    seen[ni] = 1;
-                    cluster.push_back(n);
-                }
-            });
-        if (cluster.size() > out.cluster.size())
-            out.cluster = std::move(cluster);
-    }
+    candidate.dual = &cutter.dualRegionOf(candidate.worst);
+    candidate.node = cutter.node(*candidate.dual);
+    const Vec3 midpoint = 0.5 * (mesh.voxelCenter(candidate.worst) + mesh.cornerPosition(candidate.node));
+    candidate.seed = closestVoxel(mesh, candidate.dual->voxels(), midpoint);
 
-    // 4. Barycenter, and the cluster's voxel closest to it.
-    for (const VoxelId v : out.cluster)
-        out.barycenter += mesh.voxelCenter(v);
-    out.barycenter /= static_cast<double>(out.cluster.size());
-    double bestDist = std::numeric_limits<double>::infinity();
-    for (const VoxelId v : out.cluster)
-    {
-        const double d = (mesh.voxelCenter(v) - out.barycenter).squaredNorm();
-        if (d < bestDist)
-        {
-            bestDist = d;
-            out.worst = v;
-        }
-    }
-    const Source& src = source[static_cast<std::size_t>(out.worst)];
-    out.cubifier = src.cubifier;
-    out.hex = src.hex;
-    out.heuristic = value[static_cast<std::size_t>(out.worst)];
-
-    // 5. Its dual region and node.
-    out.dual = &cutter.dualRegionOf(out.worst);
-    out.node = cutter.node(*out.dual);
-
-    // 6. The dual region's voxel nearest to the midpoint.
-    const VoxelMesh::Vec3 middle = 0.5 * (mesh.voxelCenter(out.worst) + mesh.cornerPosition(out.node));
-    bestDist = std::numeric_limits<double>::infinity();
-    for (const VoxelId v : out.dual->voxels())
-    {
-        const double d = (mesh.voxelCenter(v) - middle).squaredNorm();
-        if (d < bestDist)
-        {
-            bestDist = d;
-            out.seed = v;
-        }
-    }
-
-    // 7. Axes: the separating one first.
-    const VoxelMesh::Vec3 delta = (mesh.cornerPosition(out.node) - mesh.voxelCenter(out.worst)).cwiseAbs();
-    for (const Axis a : {Axis::X, Axis::Y, Axis::Z})
-        if (cutter.canCut(out.seed, a))
-            out.axes.push_back(a);
-    std::stable_sort(out.axes.begin(), out.axes.end(), [&](Axis a, Axis b) {
-        return delta[static_cast<int>(a)] > delta[static_cast<int>(b)];
-    });
-    return out;
+    const Cubifier& cubifier = cubifiers[candidate.cubifier];
+    candidate.worstUvw = hexCenterUvw(cubifier, candidate.hex);
+    candidate.nodeUvw = nodeUvwIn(cubifier, candidate.dual, candidate.node, candidate.worstUvw);
+    candidate.stretch = meanStretch(candidate.cluster, heuristics.hexOf, cubifiers);
+    candidate.axes = rankAxes(cutter, candidate, rule);
+    return candidate;
 }

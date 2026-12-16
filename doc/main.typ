@@ -246,9 +246,9 @@ Where the next automatic cut would go, as points.
 + The cluster's voxel closest to its barycenter is the center voxel.
 + The seed is the voxel of the center voxel's dual region closest to the
   midpoint between the center voxel and that dual region's node.
-+ The cut goes through the seed, normal to the axis with the largest component
-  of the vector from the center voxel to the node, among the axes `canCut`
-  allows (the next one if that cut fails).
++ The cut goes through the seed, normal to the thinnest side of the cluster's
+  bounding box, among the axes `canCut` allows at the seed (the next one if
+  that cut fails or is invalid).
 
 #fields(
   ([`role`], [1], [What the point is, see below.]),

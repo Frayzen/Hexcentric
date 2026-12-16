@@ -1,4 +1,5 @@
 #include "Cubifier.hpp"
+#include "CutFinder.hpp"
 #include "Export.hpp"
 #include "TestUtils.hpp"
 
@@ -220,4 +221,101 @@ TEST(Cubifier, ExportParametric)
         EXPECT_TRUE(std::filesystem::exists(f)) << f;
     EXPECT_TRUE(std::filesystem::exists(dir.file("out_parametric/out_parametric_0.vtu")));
     EXPECT_TRUE(std::filesystem::exists(dir.file("out_mapping/out_mapping_0.vtu")));
+}
+
+TEST(CutFinder, AxesFollowParametricSeparation)
+{
+    const VoxelMesh mesh = makeBox(6, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(2, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+
+    const CutCandidate next =
+        findCutCandidate(cutter, cubifiers, 0.05, AxisRule::ParametricSeparation);
+    ASSERT_GE(next.hex, 0);
+    // The node is a cube corner, and the worst hexahedron's center is inside.
+    for (int a = 0; a < 3; ++a)
+    {
+        EXPECT_TRUE(next.nodeUvw[a] == 0.0 || next.nodeUvw[a] == 1.0);
+        EXPECT_GT(next.worstUvw[a], 0.0);
+        EXPECT_LT(next.worstUvw[a], 1.0);
+    }
+    // Axes by decreasing parametric separation.
+    const Eigen::Vector3d delta = (next.nodeUvw - next.worstUvw).cwiseAbs();
+    ASSERT_FALSE(next.axes.empty());
+    for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
+        EXPECT_GE(delta[static_cast<int>(next.axes[i])], delta[static_cast<int>(next.axes[i + 1])]);
+    for (const Axis a : next.axes)
+        EXPECT_TRUE(cutter.canCut(next.seed, a));
+}
+
+TEST(CutFinder, AxesFollowDistortion)
+{
+    // A 12 x 6 x 6 box: its primary region maps 12 voxels along X but only 6
+    // along Y and Z onto the unit cube, so X is the most squeezed axis.
+    const VoxelMesh mesh = makeBox(12, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(5, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, 0.05, AxisRule::Distortion);
+    ASSERT_GE(next.hex, 0);
+    // Linear map: d(u, v, w) / dx = diag(1/12, 1/6, 1/6).
+    EXPECT_NEAR(next.stretch.x(), 1.0 / 12.0, 1e-6);
+    EXPECT_NEAR(next.stretch.y(), 1.0 / 6.0, 1e-6);
+    EXPECT_NEAR(next.stretch.z(), 1.0 / 6.0, 1e-6);
+    ASSERT_FALSE(next.axes.empty());
+    if (cutter.canCut(next.seed, Axis::X))
+        EXPECT_EQ(next.axes.front(), Axis::X);
+    for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
+        EXPECT_LE(next.stretch[static_cast<int>(next.axes[i])],
+                  next.stretch[static_cast<int>(next.axes[i + 1])]);
+}
+
+TEST(CutFinder, AxesFollowDistanceToCubeCenter)
+{
+    const VoxelMesh mesh = makeBox(6, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(2, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+
+    const CutCandidate next =
+        findCutCandidate(cutter, cubifiers, 0.05, AxisRule::CenterDistance);
+    ASSERT_GE(next.hex, 0);
+    ASSERT_FALSE(next.axes.empty());
+    const Eigen::Vector3d offCenter = (next.worstUvw.array() - 0.5).abs().matrix();
+    for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
+        EXPECT_GE(offCenter[static_cast<int>(next.axes[i])],
+                  offCenter[static_cast<int>(next.axes[i + 1])]);
+}
+
+TEST(CutFinder, AxesFollowClusterThinnestSide)
+{
+    const VoxelMesh mesh = makeBox(6, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(2, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+
+    const CutCandidate next = findCutCandidate(cutter, cubifiers); // ClusterThinnest
+    ASSERT_GE(next.hex, 0);
+    // The bounding box holds the cluster.
+    Index3 lo = Index3::Constant(100), hi = Index3::Constant(-1);
+    for (const VoxelId c : next.cluster)
+    {
+        lo = lo.min(mesh.position(c));
+        hi = hi.max(mesh.position(c));
+    }
+    EXPECT_TRUE((next.clusterSize == hi - lo + 1).all());
+    ASSERT_FALSE(next.axes.empty());
+    for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
+        EXPECT_LE(next.clusterSize[static_cast<int>(next.axes[i])],
+                  next.clusterSize[static_cast<int>(next.axes[i + 1])]);
 }

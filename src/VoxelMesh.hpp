@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Axis.hpp"
 #include "MeshTraits.hpp"
 
 #include <Eigen/Core>
@@ -18,67 +19,12 @@ using VoxelId = std::int32_t;
 /// Id stored in grid cells that hold no voxel.
 inline constexpr VoxelId EMPTY_VOXEL = -1;
 
-/// A grid axis.
-enum class Axis : int
-{
-    X = 0,
-    Y = 1,
-    Z = 2,
-};
-
-/// A set of axes, combinable with |, e.g. AxisMask::X | AxisMask::Z.
-enum class AxisMask : std::uint8_t
-{
-    None = 0,
-    X = 1 << 0,
-    Y = 1 << 1,
-    Z = 1 << 2,
-    XY = X | Y,
-    XZ = X | Z,
-    YZ = Y | Z,
-    All = X | Y | Z,
-};
-
-constexpr AxisMask operator|(AxisMask a, AxisMask b)
-{
-    return static_cast<AxisMask>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
-}
-constexpr AxisMask operator&(AxisMask a, AxisMask b)
-{
-    return static_cast<AxisMask>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
-}
-constexpr AxisMask toMask(Axis a)
-{
-    return static_cast<AxisMask>(1 << static_cast<int>(a));
-}
-constexpr bool hasAxis(AxisMask mask, Axis a)
-{
-    return (mask & toMask(a)) != AxisMask::None;
-}
-
-/// Which cells count as neighbours of a cell.
-enum class Connectivity : int
-{
-    Face = 1,   //  6 neighbours: offset along one axis
-    Edge = 2,   // 18 neighbours: offset along up to two axes
-    Vertex = 3, // 26 neighbours: offset along up to three axes
-};
-
 /// A regular 3D grid of cells, each either empty or holding one voxel.
 ///
-/// The mesh stores no per-voxel data, only topology: every non-empty cell holds
-/// a unique VoxelId. Ids are dense, in [0, voxelCount()), so per-voxel data can
-/// live in plain arrays indexed by id.
-///
-///   cell -> id : id(i, j, k)     (EMPTY_VOXEL if the cell is empty)
-///   id -> cell : position(id)
-///
-/// Cells are indexed (i, j, k) along (x, y, z). Storage is column-major, so
-/// i varies fastest — the same layout as vtkImageData, which lets the buffer
-/// be handed to VTK without reordering.
-///
-/// The grid is placed in world space by an origin (the min corner of cell
-/// (0, 0, 0)) and a per-axis voxel size.
+/// Every non-empty cell holds a unique VoxelId, dense in [0, voxelCount()), so
+/// per-voxel data can live in arrays indexed by id (PerVoxel). Cells are
+/// indexed (i, j, k) along (x, y, z), i fastest. The grid is placed in world
+/// space by an origin (min corner of cell (0, 0, 0)) and a per-axis voxel size.
 class VoxelMesh
 {
 public:
@@ -135,6 +81,9 @@ public:
         return ids_(i, j, k);
     }
     VoxelId id(const Index3& ijk) const { return id(ijk[0], ijk[1], ijk[2]); }
+
+    /// Id of the voxel in cell ijk, or EMPTY_VOXEL if the cell is empty or outside the grid.
+    VoxelId voxelAt(const Index3& ijk) const { return contains(ijk) ? id(ijk) : EMPTY_VOXEL; }
 
     bool isEmpty(Index i, Index j, Index k) const { return id(i, j, k) == EMPTY_VOXEL; }
     bool isEmpty(const Index3& ijk) const { return id(ijk) == EMPTY_VOXEL; }
@@ -200,18 +149,9 @@ public:
 
     // --- Traversal ----------------------------------------------------------
     //
-    // Neighbours are the voxels in nearby cells: empty cells and cells outside
-    // the grid are skipped. A neighbour is described by its id and its offset
-    // from the visited cell (each component in {-1, 0, 1}).
-    //
-    // Offsets are filtered by:
-    //   - connectivity: how many axes the offset may move along (Face = 1...);
-    //   - an axis mask: the offset may only move along axes in the mask.
-    // E.g. (Face, XY) gives the 4 in-plane face neighbours; (Edge, XY) the 8
-    // neighbours in the XY plane.
-    //
-    // Callbacks and predicates take either (VoxelId) or
-    // (VoxelId, const Index3& offset).
+    // Neighbours are the voxels of nearby cells, filtered by connectivity (how
+    // many axes the offset moves along) and by an axis mask (which axes it may
+    // move along). Callbacks take (VoxelId) or (VoxelId, const Index3& offset).
 
     /// Calls f on every neighbour voxel of cell ijk. The cell itself may be
     /// empty, e.g. to look around a cell before filling it.
@@ -230,10 +170,7 @@ public:
                     if (moved == 0 || moved > maxMoved || !offsetInMask(offset, mask))
                         continue;
 
-                    const Index3 n = ijk + offset;
-                    if (!contains(n))
-                        continue;
-                    const VoxelId nid = ids_(n[0], n[1], n[2]);
+                    const VoxelId nid = voxelAt(ijk + offset);
                     if (nid != EMPTY_VOXEL)
                         invokeVisitor(f, nid, offset);
                 }
@@ -248,12 +185,10 @@ public:
         forEachNeighbour(position(id), std::forward<F>(f), connectivity, mask);
     }
 
-    /// Voxel in the cell at `offset` from voxel `id`, or EMPTY_VOXEL if that
-    /// cell is empty or outside the grid.
+    /// Voxel in the cell at `offset` from voxel `id`, or EMPTY_VOXEL.
     VoxelId neighbour(VoxelId id, const Index3& offset) const
     {
-        const Index3 n = position(id) + offset;
-        return contains(n) ? ids_(n[0], n[1], n[2]) : EMPTY_VOXEL;
+        return voxelAt(position(id) + offset);
     }
 
     /// Voxel one step along `axis` from voxel `id`, in direction `dir`
@@ -262,7 +197,7 @@ public:
     {
         assert(dir == 1 || dir == -1);
         Index3 offset = Index3::Zero();
-        offset[static_cast<int>(axis)] = dir;
+        offset[axisIndex(axis)] = dir;
         return neighbour(id, offset);
     }
 
@@ -334,6 +269,19 @@ public:
         return rel.floor().cast<Index>();
     }
 
+    /// Cell range [lo, hi) covering `voxels` (which must not be empty).
+    std::pair<Index3, Index3> bounds(const std::vector<VoxelId>& voxels) const
+    {
+        assert(!voxels.empty());
+        Index3 lo = position(voxels.front()), hi = lo + 1;
+        for (const VoxelId v : voxels)
+        {
+            lo = lo.min(position(v));
+            hi = hi.max(position(v) + 1);
+        }
+        return {lo, hi};
+    }
+
     // --- Grid corners and faces ---------------------------------------------
     //
     // Corners are the (nx + 1) * (ny + 1) * (nz + 1) points of the grid; cell
@@ -366,13 +314,50 @@ public:
         return origin_ + (c.cast<double>() * voxelSize_.array()).matrix();
     }
 
+    /// Corner c of a unit cube: bit a of c is its coordinate along axis a.
+    static Index3 cubeCornerOffset(int c) { return {c & 1, (c >> 1) & 1, (c >> 2) & 1}; }
+
+    /// Corner i of a cell in VTK_HEXAHEDRON order: bottom face counter-clockwise, then top.
+    static Index3 hexCornerOffset(int i)
+    {
+        static constexpr int bottomFace[4] = {0, 1, 3, 2};
+        return cubeCornerOffset(bottomFace[i % 4] + (i / 4) * 4);
+    }
+
+    /// Calls f(voxel, c) for each voxel of the 8 cells sharing grid corner
+    /// `corner`, where `corner` is corner c (cubeCornerOffset) of that voxel.
+    template <typename F>
+    void forEachVoxelAroundCorner(const Index3& corner, F&& f) const
+    {
+        for (int c = 0; c < 8; ++c)
+        {
+            const VoxelId v = voxelAt(corner - cubeCornerOffset(c));
+            if (v != EMPTY_VOXEL)
+                f(v, c);
+        }
+    }
+
+    /// The 4 cells around the grid edge from corner c to c + 1 along `axis`.
+    static std::array<Index3, 4> cellsAroundEdge(const Index3& c, Axis axis)
+    {
+        const int a = axisIndex(axis);
+        std::array<Index3, 4> cells;
+        for (int n = 0; n < 4; ++n)
+        {
+            cells[n] = c;
+            cells[n][(a + 1) % 3] -= n / 2;
+            cells[n][(a + 2) % 3] -= n % 2;
+        }
+        return cells;
+    }
+
     /// Corners of the face of cell ijk on the `dir` side (+1 or -1) of `axis`,
     /// counter-clockwise seen from outside the cell, so the face normal points
     /// out of the cell.
     static std::array<Index3, 4> faceCorners(const Index3& ijk, Axis axis, int dir)
     {
         assert(dir == 1 || dir == -1);
-        const int a = static_cast<int>(axis);
+        const int a = axisIndex(axis);
         Index3 eb = Index3::Zero(), ec = Index3::Zero(), base = ijk;
         eb[(a + 1) % 3] = 1;
         ec[(a + 2) % 3] = 1;
@@ -393,16 +378,9 @@ public:
     /// as empty.
     bool isSharpEdge(const Index3& c, Axis axis) const
     {
-        const int a = static_cast<int>(axis);
         int filled = 0;
-        for (int u = 0; u < 2; ++u)
-            for (int w = 0; w < 2; ++w)
-            {
-                Index3 cell = c;
-                cell[(a + 1) % 3] -= u;
-                cell[(a + 2) % 3] -= w;
-                filled += contains(cell) && ids_(cell[0], cell[1], cell[2]) != EMPTY_VOXEL;
-            }
+        for (const Index3& cell : cellsAroundEdge(c, axis))
+            filled += voxelAt(cell) != EMPTY_VOXEL;
         return filled == 1 || filled == 3;
     }
 
@@ -416,8 +394,8 @@ public:
 private:
     static bool offsetInMask(const Index3& offset, AxisMask mask)
     {
-        for (int a = 0; a < 3; ++a)
-            if (offset[a] != 0 && !hasAxis(mask, static_cast<Axis>(a)))
+        for (const Axis axis : allAxes)
+            if (offset[axisIndex(axis)] != 0 && !hasAxis(mask, axis))
                 return false;
         return true;
     }

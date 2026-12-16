@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GridCellMesh.hpp"
 #include "VoxelMeshCutter.hpp"
 
 #include <Eigen/Core>
@@ -11,52 +12,38 @@
 #include <stdexcept>
 #include <vector>
 
-/// The parametrization of a primary region could not be computed.
 struct CubifierError : std::runtime_error
 {
     using std::runtime_error::runtime_error;
 };
 
-/// Maps a primary region onto the unit cube [0, 1]^3: its parametric space.
+/// Maps a primary region onto the unit cube [0, 1]^3, its parametric space:
+/// each node (grid corner) of the region's hexahedra gets (u, v, w).
 ///
-/// The region's voxels make a hexahedral mesh whose nodes are grid corners.
-/// Each node gets parametric coordinates (u, v, w):
+/// Constraints are applied in order (doc/algorithm.typ, "Parametrization"):
+/// box corners, edge paths, box sides, then harmonic solves on the skin and
+/// in the volume. A constraint on a coordinate already fixed is ignored, and
+/// counted in conflicts() if it disagrees.
 ///
-/// 1. Corners: the node of the dual region at box corner c goes to the cube
-///    corner (c & 1, (c >> 1) & 1, (c >> 2) & 1).
-/// 2. Edges: the nodes along each of the 12 edge paths are spread evenly on
-///    the matching cube edge.
-/// 3. Sides: each skin quad belongs to a box side (VoxelMeshCutter::Face);
-///    side 2 * a + s fixes coordinate a of its nodes to s.
-/// 4. Surface: the remaining surface coordinates are harmonic on the skin
-///    (Q1 Laplacian over the skin quads, one solve per coordinate).
-/// 5. Volume: with the whole surface fixed, interior coordinates are harmonic
-///    in the volume (Q1 Laplacian over the voxels, one solve per coordinate).
-///
-/// Constraints are applied in that order; a constraint on a coordinate that
-/// is already fixed is ignored and counted in conflicts() if it disagrees.
-///
-/// The cutter (and its mesh) must outlive the Cubifier, and keep its primary
-/// regions unchanged.
+/// The cutter must outlive the Cubifier and keep its primary regions.
 class Cubifier
 {
 public:
     using Index = VoxelMesh::Index;
     using Vec3 = Eigen::Vector3d;
-    using Hex = std::array<int, 8>; // local node ids, VTK_HEXAHEDRON order
+    using Hex = HexMesh::Cell;
 
     /// What fixed a node's coordinates.
     enum NodeKind : std::uint8_t
     {
-        Interior = 0, // solved in the volume
-        Surface = 1,  // on the skin, solved on the surface (or fixed by a side)
-        EdgeNode = 2, // on an edge path
-        Corner = 3,   // a box corner (dual region node)
+        Interior = 0,
+        Surface = 1,
+        EdgeNode = 2,
+        Corner = 3,
     };
 
-    /// Parametrizes primary region `primary` of `cutter`. Throws
-    /// std::out_of_range for a bad index and CubifierError if the
-    /// constraints are not on the region or a solve fails.
+    /// Throws std::out_of_range for a bad index, and CubifierError if a
+    /// constraint is not on the region or a solve fails.
     Cubifier(const VoxelMeshCutter& cutter, std::size_t primary);
 
     const VoxelMeshCutter& cutter() const { return cutter_; }
@@ -64,98 +51,96 @@ public:
 
     // --- The region's hexahedral mesh ---------------------------------------
 
-    std::size_t nodeCount() const { return corners_.size(); }
+    std::size_t nodeCount() const { return hexMesh_.pointCount(); }
     /// Grid corner (VoxelMesh::cornerIndex) of each node.
-    const std::vector<Index>& nodeCorners() const { return corners_; }
-    /// World-space position of each node.
-    Vec3 nodePosition(int node) const;
+    const std::vector<Index>& nodeCorners() const { return hexMesh_.pointCorners(); }
+    const Vec3& nodePosition(int node) const { return hexMesh_.point(node); }
     /// One hexahedron per voxel of the region, in the region's voxel order.
-    const std::vector<Hex>& hexes() const { return hexes_; }
-    const std::vector<VoxelId>& hexVoxels() const { return hexVoxels_; }
+    const std::vector<Hex>& hexes() const { return hexMesh_.cells(); }
+    const std::vector<VoxelId>& hexVoxels() const { return hexMesh_.groups(); }
 
-    // --- The parametrization --------------------------------------------------
+    // --- The parametrization ------------------------------------------------
 
-    /// (u, v, w) of each node, in [0, 1]^3.
+    /// (u, v, w) of each node.
     const std::vector<Vec3>& parametric() const { return uvw_; }
     const std::vector<NodeKind>& nodeKinds() const { return kinds_; }
-
-    /// Constraints ignored because they disagreed with an earlier one.
     int conflicts() const { return conflicts_; }
 
-    /// Per hexahedron: determinant of the Jacobian of the map from world
-    /// space to parametric space at its center, scaled by the hexahedron's
-    /// volume. Positive for a valid map; <= 0 means the hexahedron is
-    /// inverted (or flat) in parametric space.
-    const std::vector<double>& jacobians() const { return jacobians_; }
-    /// Number of hexahedra with jacobians() <= 0.
-    int invertedCount() const;
+    // --- Quality, per hexahedron --------------------------------------------
 
-    /// Per hexahedron, its scaled Jacobian in parametric space: the minimum,
-    /// over its 8 corners and its center, of det(J) / (|J0| |J1| |J2|), where
-    /// J = d(u, v, w) / d(xi, eta, zeta) and Ji its columns. In [-1, 1]: 1 for
-    /// a box, <= 0 when inverted.
+    /// det(d(u, v, w) / dx) at the center, times the voxel volume. <= 0 when
+    /// the hexahedron is inverted.
+    const std::vector<double>& jacobians() const { return jacobians_; }
+    int invertedCount() const;
+    /// d(u, v, w) / dx at the center: column a is how fast the parametric
+    /// position moves per unit of world distance along axis a.
+    Eigen::Matrix3d mapJacobian(int hex) const;
+
+    /// Minimum over the 8 corners and the center of det(J) / (|J0| |J1| |J2|),
+    /// J = d(u, v, w) / d(xi, eta, zeta). In [-1, 1], 1 for a box.
     const std::vector<double>& scaledJacobians() const { return scaledJacobians_; }
 
-    /// Per hexahedron, its distortion at each of its 8 Gauss points
-    /// (2 x 2 x 2, VTK_HEXAHEDRON corner order): det(d(u, v, w) / dx), the
-    /// local ratio of parametric to world volume.
+    /// det(d(u, v, w) / dx) at the 8 Gauss points (VTK_HEXAHEDRON order).
     const std::vector<std::array<double, 8>>& distortions() const { return distortions_; }
-    /// Largest distortion of the region, over all hexahedra and Gauss points.
     double maxDistortion() const { return maxDistortion_; }
-    /// distortions() divided by maxDistortion(): at most 1, <= 0 where the map
-    /// is inverted. All 0 if maxDistortion() <= 0.
+    /// distortions() / maxDistortion(), or all 0 if maxDistortion() <= 0.
     std::vector<std::array<double, 8>> normalizedDistortions() const;
 
-    /// Per hexahedron, the cut heuristic (lower is better):
-    ///
-    ///   (1 + minNormalizedDistortion + scaledJacobian) / (2 * scaling)
-    ///
-    /// with minNormalizedDistortion the smallest of its 8
-    /// normalizedDistortions(), and scaling the minimum over its 8 nodes of
-    ///
-    ///   2^(1/n) * (u v w (1-u)(1-v)(1-w))^(1 / (6n))
-    ///
-    /// for the node's (u, v, w) and n = heuristicPower(). The scaling is 1 at
-    /// the cube's center and 0 on its sides; a larger n flattens it. Where the
-    /// scaling is 0 (a hexahedron touching a side), the heuristic is +infinity.
+    /// (1 + min normalized distortion + scaled Jacobian) / (2 * scaling), the
+    /// scaling being the minimum over the hexahedron's nodes of
+    /// 2^(1/n) * (u v w (1-u)(1-v)(1-w))^(1 / (6n)), n = heuristicPower().
+    /// +infinity where the scaling is 0. Lower is a better place to cut.
     std::vector<double> cutHeuristic() const;
-    /// Index of the hexahedron with the smallest cutHeuristic() (the first
-    /// one on ties), or -1 if there are none.
+    /// Index of the smallest cutHeuristic() (first on ties), or -1.
     int bestCutHex() const;
 
-    /// Exponent n of cutHeuristic()'s scaling. Default 10.
     double heuristicPower() const { return heuristicPower_; }
     /// Throws std::invalid_argument if n <= 0.
     void setHeuristicPower(double n);
 
-    /// Stiffness matrix of the Laplacian on a Q1 hexahedron with corners X
-    /// (VTK_HEXAHEDRON order), integrated with 2 x 2 x 2 Gauss points.
-    /// Throws CubifierError for a degenerate hexahedron.
+    // --- Building blocks ----------------------------------------------------
+
+    /// Laplacian stiffness of a Q1 hexahedron with corners X (VTK order),
+    /// 2 x 2 x 2 Gauss points. Throws CubifierError if it is degenerate.
     static Eigen::Matrix<double, 8, 8> hexStiffness(const std::array<Vec3, 8>& X);
 
-    /// Solves K x = 0 on the graph of the symmetric matrix K: values of the
-    /// `fixed` nodes are kept, every other node connected to a fixed one is
-    /// solved and becomes fixed. Returns how many nodes stay free (in
-    /// components with no fixed node). Throws CubifierError if the solve
-    /// fails.
+    /// Solves K x = 0 keeping the `fixed` values: every node connected to a
+    /// fixed one is solved and becomes fixed. Returns how many nodes stay
+    /// free. Throws CubifierError if the solve fails.
     static std::size_t solveHarmonic(const Eigen::SparseMatrix<double>& K, std::vector<bool>& fixed,
                                      std::vector<double>& values);
 
 private:
-    void build();
+    using ShapeGradients = Eigen::Matrix<double, 8, 3>;
+    class Constraints;
+
+    const VoxelMeshCutter::PrimaryRegion& region() const { return cutter_.primaryRegions()[primary_]; }
+    std::string description() const;
+    int nodeAtCorner(Index cornerIndex, const char* what) const;
+    std::vector<int> skinNodes() const;
+
+    void constrainCorners(Constraints& constraints);
+    void constrainEdges(Constraints& constraints);
+    void constrainSides(Constraints& constraints, const std::vector<int>& skinNode);
+    void solveOnSkin(Constraints& constraints, const std::vector<int>& skinNode) const;
+    void solveInVolume(Constraints& constraints) const;
+    void computeQuality();
+
+    Eigen::Matrix3d worldJacobian(const Hex& hex, const ShapeGradients& gradients) const;
+    Eigen::Matrix3d parametricJacobian(const Hex& hex, const ShapeGradients& gradients) const;
+    double scaledJacobian(const Hex& hex) const;
+    std::array<double, 8> gaussDistortions(const Hex& hex) const;
 
     const VoxelMeshCutter& cutter_;
     std::size_t primary_;
+    GridHexMesh hexMesh_;
 
-    std::vector<Index> corners_;
-    std::vector<Hex> hexes_;
-    std::vector<VoxelId> hexVoxels_;
     std::vector<Vec3> uvw_;
     std::vector<NodeKind> kinds_;
+    int conflicts_ = 0;
     std::vector<double> jacobians_;
     std::vector<double> scaledJacobians_;
     std::vector<std::array<double, 8>> distortions_;
     double maxDistortion_ = 0.0;
-    int conflicts_ = 0;
     double heuristicPower_ = 10.0;
 };

@@ -14,39 +14,48 @@
 /// get 0.
 using BoundaryDistances = VoxelField<std::array<std::int32_t, 6>>;
 
-/// Boundary distances of every voxel, in one sweep per direction.
+/// Along the grid line through `cell` parallel to `axis`: for each filled
+/// cell, the filled cells behind it (-axis) and ahead of it (+axis) before an
+/// empty cell or the grid's edge.
+inline void countFilledRunsAlong(const VoxelMesh& mesh, VoxelMesh::Index3 cell, int axis,
+                                 BoundaryDistances& out)
+{
+    const VoxelMesh::Index length = mesh.dims()[axis];
+    std::int32_t run = 0;
+    for (VoxelMesh::Index i = 0; i < length; ++i)
+    {
+        cell[axis] = i;
+        if (mesh.isEmpty(cell))
+            run = 0;
+        else
+            out(cell)[2 * axis] = run++;
+    }
+    run = 0;
+    for (VoxelMesh::Index i = length - 1; i >= 0; --i)
+    {
+        cell[axis] = i;
+        if (mesh.isEmpty(cell))
+            run = 0;
+        else
+            out(cell)[2 * axis + 1] = run++;
+    }
+}
+
+/// Boundary distances of every voxel, one sweep per grid line.
 inline BoundaryDistances boundaryDistances(const VoxelMesh& mesh)
 {
     BoundaryDistances out(mesh, std::array<std::int32_t, 6>{});
     const VoxelMesh::Index3 dims = mesh.dims();
-    for (int a = 0; a < 3; ++a)
+    for (int axis = 0; axis < 3; ++axis)
     {
-        const int b = (a + 1) % 3, c = (a + 2) % 3;
-        for (VoxelMesh::Index j = 0; j < dims[b]; ++j)
-            for (VoxelMesh::Index k = 0; k < dims[c]; ++k)
+        const int first = (axis + 1) % 3, second = (axis + 2) % 3;
+        for (VoxelMesh::Index j = 0; j < dims[first]; ++j)
+            for (VoxelMesh::Index k = 0; k < dims[second]; ++k)
             {
-                VoxelMesh::Index3 ijk;
-                ijk[b] = j;
-                ijk[c] = k;
-                // -axis: count filled cells behind, going up; +axis: going down.
-                std::int32_t run = 0;
-                for (VoxelMesh::Index i = 0; i < dims[a]; ++i)
-                {
-                    ijk[a] = i;
-                    if (mesh.isEmpty(ijk))
-                        run = 0;
-                    else
-                        out(ijk)[static_cast<std::size_t>(2 * a)] = run++;
-                }
-                run = 0;
-                for (VoxelMesh::Index i = dims[a] - 1; i >= 0; --i)
-                {
-                    ijk[a] = i;
-                    if (mesh.isEmpty(ijk))
-                        run = 0;
-                    else
-                        out(ijk)[static_cast<std::size_t>(2 * a + 1)] = run++;
-                }
+                VoxelMesh::Index3 lineStart = VoxelMesh::Index3::Zero();
+                lineStart[first] = j;
+                lineStart[second] = k;
+                countFilledRunsAlong(mesh, lineStart, axis, out);
             }
     }
     return out;
