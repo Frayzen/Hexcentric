@@ -184,7 +184,10 @@ void SurfaceMesh::generateSurface() {
     GridVertex v;
     for (Axis a = 0; a < DIMENSION; a++)
       v[a] = region.corners[i][a];
-    assert(vertexToId.contains(v));
+    if (!vertexToId.contains(v))
+      THROW("The vertex " + std::to_string(v[0]) + " " + std::to_string(v[1]) +
+            " " + std::to_string(v[2]) + " is not contained in primal region " +
+            std::to_string(region.id) + " boundary");
     regionCorners[i] = vertexToId[v];
   }
 }
@@ -233,6 +236,9 @@ void SurfaceMesh::exportMesh(std::string filename) const {
 
   vtkNew<vtkIntArray> primalRegionIds;
   primalRegionIds->SetName("PrimalRegionId");
+
+  vtkNew<vtkIntArray> dualRegionIds;
+  dualRegionIds->SetName("DualRegionId");
 
   vtkNew<vtkIntArray> surfaceIds;
   surfaceIds->SetName("SurfaceId");
@@ -287,6 +293,7 @@ void SurfaceMesh::exportMesh(std::string filename) const {
     pathIds->InsertNextValue(-1);
     pathNormals->InsertNextValue(-1);
     primalRegionIds->InsertNextValue(quadToPrimalRegionId[qId]);
+    dualRegionIds->InsertNextValue(quadToRegion[qId]);
     surfaceIds->InsertNextValue(quadToSurfaceId[qId]);
     quadNormals->InsertNextValue(quadToNormal[qId]);
     quadNormalSign->InsertNextValue(quadToNormalSign[qId]);
@@ -319,6 +326,7 @@ void SurfaceMesh::exportMesh(std::string filename) const {
     pathIds->InsertNextValue(-1);
     pathNormals->InsertNextValue(-1);
     primalRegionIds->InsertNextValue(-1);
+    dualRegionIds->InsertNextValue(-1);
     surfaceIds->InsertNextValue(-1);
     quadNormals->InsertNextValue(-1);
     quadNormalSign->InsertNextValue(-1);
@@ -378,6 +386,7 @@ void SurfaceMesh::exportMesh(std::string filename) const {
       pathIds->InsertNextValue(static_cast<int>(pId));
       pathNormals->InsertNextValue(static_cast<int>(path.normal));
       primalRegionIds->InsertNextValue(-1);
+      dualRegionIds->InsertNextValue(-1);
       surfaceIds->InsertNextValue(-1);
       quadNormals->InsertNextValue(-1);
       quadNormalSign->InsertNextValue(-1);
@@ -397,6 +406,7 @@ void SurfaceMesh::exportMesh(std::string filename) const {
   grid->GetCellData()->AddArray(quadColor);
   grid->GetPointData()->AddArray(isCorner);
   grid->GetCellData()->AddArray(primalRegionIds);
+  grid->GetCellData()->AddArray(dualRegionIds);
   grid->GetCellData()->AddArray(surfaceIds);
   grid->GetCellData()->AddArray(quadNormals);
   grid->GetCellData()->AddArray(quadNormalSign);

@@ -138,6 +138,21 @@ Eigen::Vector2i VoxelMesh::getCoordsInSlice(Axis axis,
   return coords;
 }
 
+bool VoxelMesh::inBounds(Voxel &v) const {
+  return (v.array() >= 0).all() && (v.array() < bounds().array()).all();
+}
+
+void VoxelMesh::updateVoxelVisibility(Voxel v, Axis a) {
+  assert(voxels(v.x(), v.y(), v.z()) != NO_VOXEL);
+  while (inBounds(v) && voxels(v.x(), v.y(), v.z()) != NO_VOXEL)
+    v[a]--;
+  v[a]++;
+  while (inBounds(v) && voxels(v.x(), v.y(), v.z()) != NO_VOXEL) {
+    voxelToCutVisibility(v.x(), v.y(), v.z())[a] = true;
+    v[a]++;
+  }
+}
+
 std::tuple<CutFlagTensor, std::set<DualRegionId>, std::set<DualRegionId>,
            std::set<DualRegionId>>
 VoxelMesh::computeCutRegions(Axis axis, Voxel origin) {
@@ -176,7 +191,7 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) {
     const Voxel voxel = queue.front();
     queue.pop();
 
-    voxelToCutVisibility(voxel.x(), voxel.y(), voxel.z())[axis] = true;
+    updateVoxelVisibility(voxel, axis);
 
     for (Axis neighborAxis = 0; neighborAxis < DIMENSION; ++neighborAxis) {
       if (neighborAxis == axis)
@@ -240,7 +255,7 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) {
 
     const DualRegionId seedRegion = voxelToRegion(seed.x(), seed.y(), seed.z());
 
-    encounteredRegions.insert(seedRegion);
+    auto res = encounteredRegions.insert(seedRegion);
 
     std::array<bool, DIMENSION> mask = {false, false, false};
     mask[axis] = true;
@@ -248,10 +263,6 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) {
     while (!sideQueue.empty()) {
       const Voxel voxel = sideQueue.front();
       sideQueue.pop();
-
-      for (Voxel v : getCrossNeighbours(voxel, mask))
-        voxelToCutVisibility(voxel.x(), voxel.y(), voxel.z())[axis] |=
-            voxelToCutVisibility(v.x(), v.y(), v.z())[axis];
 
       const DualRegionId currentRegionId =
           voxelToRegion(voxel.x(), voxel.y(), voxel.z());
@@ -292,7 +303,7 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) {
             }
 
             // Do not change region outside the projected cut.
-            const Eigen::Vector2i coords = getCoordsInSlice(axis, voxel);
+            const Eigen::Vector2i coords = getCoordsInSlice(axis, neighbor);
 
             const DualRegion &neighborRegion = regions[neighborRegionId];
 

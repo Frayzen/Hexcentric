@@ -111,9 +111,9 @@ public:
   Voxel findFurthestFromBoundary() const;
 
   bool canCut(Voxel &v, Axis cutAxis) const {
-    if (v[cutAxis] == 0 || v[cutAxis] == bounds()[cutAxis] - 1)
+    if (v[cutAxis] <= 1 || v[cutAxis] == bounds()[cutAxis] - 1)
       return false;
-    for (int i : {-1, 1}) {
+    for (int i : {-2, -1, 1}) {
       Voxel neighbour = v;
       neighbour[cutAxis] += i;
       if (voxels(neighbour.x(), neighbour.y(), neighbour.z()) == NO_VOXEL)
@@ -132,6 +132,9 @@ public:
     }
     return true;
   };
+
+  void updateVoxelVisibility(Voxel v, Axis a);
+  bool inBounds(Voxel &v) const;
 };
 
 #endif

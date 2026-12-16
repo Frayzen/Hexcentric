@@ -182,7 +182,8 @@ void PrimalRegion::appendVoxel(const Voxel &v) {
   endVoxel = endVoxel.cwiseMax(v + Voxel(1, 1, 1));
 }
 
-std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
+std::vector<PrimalRegion> buildPrimalRegions(VoxelMesh &m) {
+  m.updateBoundaryNormals();
   std::vector<PrimalRegion> primalRegions;
 
   auto dim = m.bounds();
@@ -273,18 +274,23 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
     for (const Voxel &v : dr.voxels) {
       Voxel candidate = v + toAdd;
       bool valid = true;
-      for (Axis a = 0; a < DIMENSION; a++) {
-        if (dualParents[dr.id][a] == NO_DUAL_REGION || dr.children[a].empty())
-          continue;
-        Voxel neighbour = v;
-        neighbour[a]--;
-
+      auto checkNeighbor = [&](const Voxel &neighbour) {
         bool inBounds = (neighbour.array() > 0).all();
         inBounds |= (neighbour.array() < m.bounds().array()).all();
-        assert(inBounds);
-        if (m.getId(neighbour) == NO_VOXEL) {
-          valid = false;
-          break;
+        if (!inBounds)
+          return false;
+        return (m.getId(neighbour) != NO_VOXEL);
+      };
+      for (Axis a = 0; a < DIMENSION; a++) {
+        if (dualParents[dr.id][a] != NO_DUAL_REGION) {
+          Voxel neighbour = v;
+          neighbour[a]--;
+          valid &= checkNeighbor(neighbour);
+        }
+        if (!dr.children[a].empty()) {
+          Voxel neighbour = v;
+          neighbour[a]++;
+          valid &= checkNeighbor(neighbour);
         }
       }
       if (!valid)
@@ -298,6 +304,10 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
     }
     if (minDistance == INFINITY)
       THROW("Didnt find any corner for " + std::to_string(dr.id));
+    for (Axis a = 0; a < DIMENSION; a++)
+      if (cornerCandidate[a] == minimum[a])
+        cornerCandidate[a]++;
+
     dualRegionToCorner[dr.id] = cornerCandidate;
     dualRegionToCornerVoxel[dr.id] = voxelCandidate;
   }
@@ -311,15 +321,20 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
       Voxel maximum = dr.endSlices;
       Voxel cornerVoxel = dualRegionToCornerVoxel[dr.id];
       for (Axis a = 0; a < DIMENSION; a++) {
-        if (normals[a] == POSITIVE && dualParents[drId][a] != NO_DUAL_REGION)
+        if (normals[a] == POSITIVE && dualParents[drId][a] != NO_DUAL_REGION &&
+            cornerVoxel[a])
           maximum[a] = cornerVoxel[a];
-        if (normals[a] == NEGATIVE && !dr.children[a].empty())
+        else if (normals[a] == NEGATIVE && !dr.children[a].empty())
           minimum[a] = cornerVoxel[a];
+        if (maximum[a] == minimum[a])
+          maximum[a]++;
       }
       for (const Voxel &v : dr.voxels) {
         if ((v.array() < minimum.array()).any())
           continue;
         if ((v.array() >= maximum.array()).any())
+          continue;
+        if (voxelToPrimalRegionIds(v.x(), v.y(), v.z()) != NO_PRIMAL_REGION)
           continue;
         pr.appendVoxel(v);
         voxelToPrimalRegionIds(v.x(), v.y(), v.z()) = pr.id;

@@ -63,6 +63,6 @@ struct PrimalRegion {
   void reorderDualRegionsToVTK(const VoxelMesh &mesh);
 };
 
-std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &mesh);
+std::vector<PrimalRegion> buildPrimalRegions(VoxelMesh &mesh);
 
 #endif

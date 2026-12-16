@@ -49,7 +49,7 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
   std::cout << "READ MESH" << std::endl;
-  VoxelMesh mesh(tetMesh, 32);
+  VoxelMesh mesh(tetMesh, 20);
   mesh.voxelSize = 1;
   mesh.origin = Vertex(0, 0, 0);
   std::cout << "FINISH MESH" << std::endl;
@@ -112,7 +112,6 @@ int main(int argc, char *argv[]) {
     const size_t maxCut = 2;
 
     for (int cutId = 0; cutId < maxCut; cutId++) {
-      mesh.updateBoundaryNormals();
       primalRegions = buildPrimalRegions(mesh);
       double worstHexValue = INFINITY;
       Voxel worstHex;
@@ -145,48 +144,30 @@ int main(int argc, char *argv[]) {
           mesh.voxelToRegion(worstHex.x(), worstHex.y(), worstHex.z());
       DualRegion &dualRegion = mesh.regions[dualRegionId];
 
-      Voxel targetStart = (dualRegion.startSlices + worstHex) / 2;
-      Voxel targetEnd = (dualRegion.endSlices + worstHex) / 2;
-      Voxel cutVoxelStart = Voxel(-1, -1, -1);
-      Voxel cutVoxelEnd = Voxel(-1, -1, -1);
-      double minDistanceStart = INFINITY;
-      double minDistanceEnd = INFINITY;
+      PrimalRegion &pr = primalRegions[worstHexPrId];
+
+      Voxel corner = {-1, -1, -1};
+      for (size_t i = 0; i < pr.dualRegions.size(); i++)
+        if (pr.dualRegions[i] == dualRegionId) {
+          corner = pr.corners[i];
+          break;
+        }
+      assert(corner[0] != -1);
+
+      Voxel target = (corner + worstHex) / 2;
+      Voxel cutVoxel = Voxel(-1, -1, -1);
+      double minDistance = INFINITY;
 
       for (Voxel v : primalRegions[worstHexPrId].voxels) {
         if (!mesh.canCut(v, cutAxis))
           continue;
-        double distStart = (v - targetStart).cast<double>().norm();
-        double distEnd = (v - targetEnd).cast<double>().norm();
-        if (distStart < minDistanceStart) {
-          minDistanceStart = distStart;
-          cutVoxelStart = v;
-        }
-        if (distEnd < minDistanceEnd) {
-          minDistanceEnd = distEnd;
-          cutVoxelEnd = v;
+        double dist = (v - target).cast<double>().norm();
+        if (dist < minDistance) {
+          minDistance = dist;
+          cutVoxel = v;
         }
       }
-      assert(minDistanceEnd != INFINITY);
-      assert(minDistanceStart != INFINITY);
-
-      auto [unused0, encounteredRegionsStart, unused1, unused2] =
-          mesh.computeCutRegions(cutAxis, cutVoxelStart);
-      auto [_unused0, encounteredRegionsEnd, _unused1, _unused2] =
-          mesh.computeCutRegions(cutAxis, cutVoxelEnd);
-      Voxel cutVoxel;
-      std::cout << "GOT ENCOUNTERED" << std::endl;
-      std::cout << "START" << encounteredRegionsStart.size() << std::endl;
-      std::cout << "END" << encounteredRegionsEnd.size() << std::endl;
-      if (encounteredRegionsEnd.size() > encounteredRegionsStart.size())
-        cutVoxel = cutVoxelStart;
-      else if (encounteredRegionsStart.size() > encounteredRegionsEnd.size())
-        cutVoxel = cutVoxelEnd;
-      else
-        cutVoxel = (cutVoxelStart - worstHex).cast<double>().norm() <
-                           (cutVoxelEnd - worstHex).cast<double>().norm()
-                       ? cutVoxelEnd
-                       : cutVoxelStart;
-
+      assert(minDistance != INFINITY);
       std::cout << "CUTTING " << cutAxis << " AT " << cutVoxel.transpose()
                 << std::endl;
       mesh.cut(cutAxis, cutVoxel);
@@ -196,45 +177,7 @@ int main(int argc, char *argv[]) {
     std::cout << "DONE CUTTING " << std::endl;
 #endif
 
-    mesh.updateBoundaryNormals();
     primalRegions = buildPrimalRegions(mesh);
-
-    // mesh.cut(0, mesh.bounds() / 7);
-    // mesh.cut(0, (6 * mesh.bounds()) / 7);
-    // mid = mesh.bounds() / 7;
-    // mesh.cut(2, mid);
-    // mid.x() *= 6;
-    // mesh.cut(2, mid);
-    // mid.y() *= 2;
-    // mid.z() *= 2;
-    // for (Axis d = 1; d < DIMENSION; d++) {
-    //   mesh.cut(d, mid);
-    // }
-
-    // Voxel t(mesh.bounds().x() - 8, 5, 5);
-    // mesh.cut(0, t);
-
-    // mid = mesh.bounds() / 2;
-    // mid.x() /= 2;
-    // mid.y() *= 1.5;
-    // mid.z() *= 1.3;
-    // for (Axis d = 0; d < DIMENSION; d++) {
-    //   mesh.cut(d, mid);
-    // }
-
-    // mid = Voxel(2, 2, mesh.bounds().z() - 8);
-    // assert(mesh.cut(2, mid));
-    // mesh.cut(0, mesh.bounds() / 7);
-    // mesh.cut(0, (6 * mesh.bounds()) / 7);
-
-    // mesh.cut(2, mesh.bounds() / 4);
-    // Voxel cut = (3 * mesh.bounds()) / 4;
-    // cut.z() -= 11;
-    // mesh.cut(2, cut);
-
-    // for (Axis d = 0; d < DIMENSION; d++) {
-    //   mesh.saveDotfile(d, "region_adjacency" + std::to_string(d) + ".dot");
-    // }
 
     saveDual("dual.vtu", mesh);
 
@@ -260,10 +203,10 @@ int main(int argc, char *argv[]) {
       cubifier.exportMesh(cubifierFile);
       cubifierFiles.push_back(cubifierFile);
 
-      std::string projectionFile =
-          "cubifierproject" + std::to_string(i) + ".vtu";
-      cubifier.exportProjection(projectionFile, 0.1);
-      projectionFiles.push_back(projectionFile);
+      // std::string projectionFile =
+      //     "cubifierproject" + std::to_string(i) + ".vtu";
+      // cubifier.exportProjection(projectionFile, 0.1);
+      // projectionFiles.push_back(projectionFile);
 
       i++;
     }
@@ -271,7 +214,7 @@ int main(int argc, char *argv[]) {
     // Generate one PVD per type
     exportPVD("test.pvd", testFiles);
     exportPVD("cubifier.pvd", cubifierFiles);
-    exportPVD("cubifierproject.pvd", projectionFiles);
+    // exportPVD("cubifierproject.pvd", projectionFiles);
 #endif
   } catch (const std::exception &e) {
     std::cerr << "ERROR WITH " << e.what() << std::endl;
@@ -347,7 +290,6 @@ int main(int argc, char *argv[]) {
   std::vector<double> primalRegionId(mesh.nbVoxel, NO_PRIMAL_REGION);
   for (PrimalRegion &p : primalRegions)
     for (Voxel v : p.voxels) {
-      assert(primalRegionId[mesh.getId(v)] == NO_PRIMAL_REGION);
       primalRegionId[mesh.getId(v)] = p.id;
       for (const Voxel &c : p.corners)
         if (c == v)

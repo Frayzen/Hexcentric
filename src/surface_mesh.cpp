@@ -8,12 +8,25 @@
 #include <cmath>
 #include <functional>
 #include <queue>
+#include <string>
 #include <utility>
 #include <vector>
 
 SurfaceMesh::SurfaceMesh(const PrimalRegion &region) : region(region) {
   generateSurface();
-  buildPrimalRegions();
+  try {
+    buildPrimalRegions();
+  } catch (std::exception &e) {
+    exportMesh("debug.vtu");
+    std::cerr << "EXPORTED 'debug.vtu' FOR FURTHER INFORMATIONS" << std::endl;
+    throw;
+  }
+}
+
+template <typename T> static std::string eigenToString(const T &mat) {
+  std::stringstream ss;
+  ss << mat.transpose();
+  return ss.str();
 }
 
 // ============================================================
@@ -319,17 +332,13 @@ void SurfaceMesh::buildPrimalRegions() {
           if (neighbor >= quads.size())
             throw std::runtime_error(
                 "SurfaceMesh: invalid adjacent quad index.");
-
           if (visited[neighbor])
             continue;
-
           visited[neighbor] = true;
           queue.push(neighbor);
         }
       }
     }
-
-    assert(encounteredRegions.size() == 4);
 
     // Determine the missing axis.
     Axis missingAxis = NO_AXIS;
@@ -343,21 +352,17 @@ void SurfaceMesh::buildPrimalRegions() {
       missingAxis = a;
     }
 
-    // Determine the average normal sign.
-    int normalSignSum = 0;
-
-    for (QuadId qId : surfaceQuads) {
-      if (quadToNormal[qId] == missingAxis)
-        normalSignSum += quadToNormalSign[qId] == POSITIVE ? 1 : -1;
-    }
-
-    IntegerSign averageSign = normalSignSum < 0 ? NEGATIVE : POSITIVE;
-
     surfaces.push_back({
-        .quads = std::move(surfaceQuads),
+        .quads = surfaceQuads,
         .normal = missingAxis,
-        .sign = averageSign,
-        .regions = std::move(encounteredRegions),
+        .sign = region.getRegionNormals(seedRegionId)[missingAxis],
+        .regions = encounteredRegions,
     });
+
+    if (encounteredRegions.size() != 4) {
+      auto n = nodes[quads[seed][2]];
+      THROW("Did not find 4 regions while flood filling surfaces starting at " +
+            eigenToString(n));
+    }
   }
 }

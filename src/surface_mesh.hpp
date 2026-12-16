@@ -47,10 +47,10 @@ private:
 
   std::map<EdgeKey, EdgeId> edgeToId;
   std::map<GridVertex, NodeId> vertexToId;
-  void buildPrimalRegions();
   void generateSurface();
 
 public:
+  void buildPrimalRegions();
   const PrimalRegion &region;
 
   std::vector<Voxel> nodes;
