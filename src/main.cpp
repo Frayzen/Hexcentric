@@ -109,13 +109,14 @@ int main(int argc, char *argv[]) {
 
 #define ADD_CUTS
 #ifdef ADD_CUTS
-    const size_t maxCut = 4;
+    const size_t maxCut = 2;
 
     for (int cutId = 0; cutId < maxCut; cutId++) {
       mesh.updateBoundaryNormals();
       primalRegions = buildPrimalRegions(mesh);
       double worstHexValue = INFINITY;
       Voxel worstHex;
+      PrimalRegionId worstHexPrId;
       Axis cutAxis;
       for (PrimalRegion &pr : primalRegions) {
         double prVolume = (pr.endVoxel - pr.startVoxel).prod();
@@ -131,24 +132,64 @@ int main(int argc, char *argv[]) {
             continue;
           worstHexValue = hexValue;
           worstHex = voxelCandidate;
+          worstHexPrId = pr.id;
           cutAxis = cubifier.hexToAxis[i];
           // std::cout << "FOUND " << i << " FROM " << pr.id << " WITH VALUE "
           // << worstHexValue << std::endl;
         }
       }
-      std::cout << "GOT WORST VALUE " << worstHexValue << std::endl;
+      std::cout << "GOT WORST VALUE " << worstHexValue << " AT "
+                << worstHex.transpose() << std::endl;
       assert(worstHexValue != INFINITY);
       DualRegionId dualRegionId =
           mesh.voxelToRegion(worstHex.x(), worstHex.y(), worstHex.z());
       DualRegion &dualRegion = mesh.regions[dualRegionId];
-      Voxel distanceToWalls = worstHex - dualRegion.startSlices;
-      distanceToWalls =
-          distanceToWalls.cwiseMin(dualRegion.endSlices - worstHex);
-      double maxDistance = 0;
-      assert(maxDistance != INFINITY);
-      std::cout << "CUTTING " << cutAxis << " AT " << worstHex.transpose()
+
+      Voxel targetStart = (dualRegion.startSlices + worstHex) / 2;
+      Voxel targetEnd = (dualRegion.endSlices + worstHex) / 2;
+      Voxel cutVoxelStart = Voxel(-1, -1, -1);
+      Voxel cutVoxelEnd = Voxel(-1, -1, -1);
+      double minDistanceStart = INFINITY;
+      double minDistanceEnd = INFINITY;
+
+      for (Voxel v : primalRegions[worstHexPrId].voxels) {
+        if (!mesh.canCut(v, cutAxis))
+          continue;
+        double distStart = (v - targetStart).cast<double>().norm();
+        double distEnd = (v - targetEnd).cast<double>().norm();
+        if (distStart < minDistanceStart) {
+          minDistanceStart = distStart;
+          cutVoxelStart = v;
+        }
+        if (distEnd < minDistanceEnd) {
+          minDistanceEnd = distEnd;
+          cutVoxelEnd = v;
+        }
+      }
+      assert(minDistanceEnd != INFINITY);
+      assert(minDistanceStart != INFINITY);
+
+      auto [unused0, encounteredRegionsStart, unused1, unused2] =
+          mesh.computeCutRegions(cutAxis, cutVoxelStart);
+      auto [_unused0, encounteredRegionsEnd, _unused1, _unused2] =
+          mesh.computeCutRegions(cutAxis, cutVoxelEnd);
+      Voxel cutVoxel;
+      std::cout << "GOT ENCOUNTERED" << std::endl;
+      std::cout << "START" << encounteredRegionsStart.size() << std::endl;
+      std::cout << "END" << encounteredRegionsEnd.size() << std::endl;
+      if (encounteredRegionsEnd.size() > encounteredRegionsStart.size())
+        cutVoxel = cutVoxelStart;
+      else if (encounteredRegionsStart.size() > encounteredRegionsEnd.size())
+        cutVoxel = cutVoxelEnd;
+      else
+        cutVoxel = (cutVoxelStart - worstHex).cast<double>().norm() <
+                           (cutVoxelEnd - worstHex).cast<double>().norm()
+                       ? cutVoxelEnd
+                       : cutVoxelStart;
+
+      std::cout << "CUTTING " << cutAxis << " AT " << cutVoxel.transpose()
                 << std::endl;
-      mesh.cut(cutAxis, worstHex);
+      mesh.cut(cutAxis, cutVoxel);
       std::cout << "CUT " << cutId << " APPLIED " << std::endl;
       saveDual("dual.vtu", mesh);
     }

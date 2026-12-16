@@ -111,6 +111,15 @@ public:
   Voxel findFurthestFromBoundary() const;
 
   bool canCut(Voxel &v, Axis cutAxis) const {
+    if (v[cutAxis] == 0 || v[cutAxis] == bounds()[cutAxis] - 1)
+      return false;
+    for (int i : {-1, 1}) {
+      Voxel neighbour = v;
+      neighbour[cutAxis] += i;
+      if (voxels(neighbour.x(), neighbour.y(), neighbour.z()) == NO_VOXEL)
+        return false;
+    }
+
     for (Axis a = 0; a < DIMENSION; a++) {
       if (a == cutAxis)
         continue;

@@ -22,6 +22,16 @@ void Cubifier::computeHeuristics() {
     for (const auto nodeId : hex)
       hexNodes[localNodeId++] = vertices[nodeId];
 
+    auto getScaledJacobianAt = [&](const Vertex &evaluateNode) {
+      Eigen::Matrix3d jacobian = computeHexaJacobian(hexNodes, evaluateNode);
+      double detJacobian = jacobian.determinant();
+      double minScaledJacobianValue = INFINITY;
+      for (size_t col = 0; col < 3; col++)
+        detJacobian /= jacobian.col(col).norm();
+      assert(detJacobian != INFINITY);
+      return detJacobian;
+    };
+
     double minDistorsion = INFINITY;
     Eigen::Matrix3d jacobian;
     for (Voxel evaluateNode : signedHexOffsets) {
@@ -33,8 +43,17 @@ void Cubifier::computeHeuristics() {
     hexToDistorsion.push_back(minDistorsion);
     globalMaxDistorsion = std::max(globalMaxDistorsion, minDistorsion);
 
-    double minScaledJacobian;
     jacobian = computeHexaJacobian(hexNodes);
+    hexToJacDet.push_back(jacobian.determinant());
+
+    double minScaledJacobian = INFINITY;
+    for (Voxel evaluateNode : signedHexOffsets) {
+      auto scaledJacobian = getScaledJacobianAt(evaluateNode.cast<double>());
+      if (scaledJacobian > minScaledJacobian)
+        continue;
+      minScaledJacobian = scaledJacobian;
+    }
+    hexToScaledJacobian.push_back(minScaledJacobian);
 
     Axis cutAxis = NO_AXIS;
     double maxDeviatoricNorm = 0;
@@ -51,22 +70,14 @@ void Cubifier::computeHeuristics() {
       }
     }
     hexToAxis.push_back(cutAxis);
+    hexId++;
+  }
 
-    minScaledJacobian = jacobian.determinant();
-    double jacDet = jacobian.determinant();
-    hexToJacDet.push_back(jacDet);
-    for (size_t col = 0; col < 3; col++)
-      minScaledJacobian /= jacobian.col(col).norm();
-    for (Voxel evaluateNode : signedHexOffsets) {
-      jacobian = computeHexaJacobian(hexNodes, evaluateNode.cast<double>());
-      double scaledJacobian = jacobian.determinant();
-      for (size_t col = 0; col < 3; col++)
-        scaledJacobian /= jacobian.col(col).norm();
-      minScaledJacobian = std::min(minScaledJacobian, scaledJacobian);
-    }
-    hexToScaledJacobian.push_back(minScaledJacobian);
+  for (size_t i = 0; i < hexToScaledJacobian.size(); i++) {
+    hexToDistorsion[i] /= globalMaxDistorsion;
+
     double minScaling = INFINITY;
-    for (const auto nodeId : hex) {
+    for (const auto nodeId : hexes[i]) {
       Vertex vertex = vertices[nodeId];
       // we use f(x,y,z) = 2^(1/n) (x y z (1-x) (1-y) (1-z))^(1/(6n))
       size_t n = 10;
@@ -77,11 +88,10 @@ void Cubifier::computeHeuristics() {
         minScaling = scaling;
     }
 
-    if (cutAxis == NO_AXIS)
+    if (hexToAxis[i] == NO_AXIS)
       hexToValue.push_back(INFINITY);
     else
-      hexToValue.push_back((1 + minDistorsion + minScaledJacobian) /
+      hexToValue.push_back((1 + hexToDistorsion[i] + hexToScaledJacobian[i]) /
                            (2 * minScaling));
-    hexId++;
   }
 }
