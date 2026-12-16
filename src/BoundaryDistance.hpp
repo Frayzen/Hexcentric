@@ -1,0 +1,156 @@
+#pragma once
+
+#include "VoxelField.hpp"
+#include "VoxelMesh.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <vector>
+
+/// Per voxel and direction: how many filled voxels follow it in a straight
+/// line before the mesh's boundary (an empty cell or the grid's edge).
+/// Index 2 * axis + (dir > 0), as in VoxelMeshCutter::cutFaces. Empty cells
+/// get 0.
+using BoundaryDistances = VoxelField<std::array<std::int32_t, 6>>;
+
+/// Boundary distances of every voxel, in one sweep per direction.
+inline BoundaryDistances boundaryDistances(const VoxelMesh& mesh)
+{
+    BoundaryDistances out(mesh, std::array<std::int32_t, 6>{});
+    const VoxelMesh::Index3 dims = mesh.dims();
+    for (int a = 0; a < 3; ++a)
+    {
+        const int b = (a + 1) % 3, c = (a + 2) % 3;
+        for (VoxelMesh::Index j = 0; j < dims[b]; ++j)
+            for (VoxelMesh::Index k = 0; k < dims[c]; ++k)
+            {
+                VoxelMesh::Index3 ijk;
+                ijk[b] = j;
+                ijk[c] = k;
+                // -axis: count filled cells behind, going up; +axis: going down.
+                std::int32_t run = 0;
+                for (VoxelMesh::Index i = 0; i < dims[a]; ++i)
+                {
+                    ijk[a] = i;
+                    if (mesh.isEmpty(ijk))
+                        run = 0;
+                    else
+                        out(ijk)[static_cast<std::size_t>(2 * a)] = run++;
+                }
+                run = 0;
+                for (VoxelMesh::Index i = dims[a] - 1; i >= 0; --i)
+                {
+                    ijk[a] = i;
+                    if (mesh.isEmpty(ijk))
+                        run = 0;
+                    else
+                        out(ijk)[static_cast<std::size_t>(2 * a + 1)] = run++;
+                }
+            }
+    }
+    return out;
+}
+
+/// Depth of a voxel: the sum over the 3 axes of the distance to the nearest
+/// boundary along that axis, min(d-, d+) + 1, where d- and d+ are its
+/// boundaryDistances() on that axis. A voxel with an empty neighbour on both
+/// sides of every axis has depth 3.
+inline std::int32_t boundaryDepth(const std::array<std::int32_t, 6>& d)
+{
+    return std::min(d[0], d[1]) + std::min(d[2], d[3]) + std::min(d[4], d[5]) + 3;
+}
+
+/// Counts filled voxels in boxes of the grid in constant time (3D prefix
+/// sums).
+class FilledCounter
+{
+public:
+    explicit FilledCounter(const VoxelMesh& mesh)
+        : n_(mesh.dims()), sum_(static_cast<std::size_t>((n_ + 1).prod()), 0)
+    {
+        for (VoxelMesh::Index i = 1; i <= n_[0]; ++i)
+            for (VoxelMesh::Index j = 1; j <= n_[1]; ++j)
+                for (VoxelMesh::Index k = 1; k <= n_[2]; ++k)
+                    at(i, j, k) = (mesh.isEmpty(i - 1, j - 1, k - 1) ? 0 : 1) + at(i - 1, j, k) +
+                                  at(i, j - 1, k) + at(i, j, k - 1) - at(i - 1, j - 1, k) -
+                                  at(i - 1, j, k - 1) - at(i, j - 1, k - 1) + at(i - 1, j - 1, k - 1);
+    }
+
+    /// Filled voxels in cells [lo, hi) (empty box if any hi <= lo).
+    std::int64_t count(const VoxelMesh::Index3& lo, const VoxelMesh::Index3& hi) const
+    {
+        if ((hi <= lo).any())
+            return 0;
+        return at(hi[0], hi[1], hi[2]) - at(lo[0], hi[1], hi[2]) - at(hi[0], lo[1], hi[2]) -
+               at(hi[0], hi[1], lo[2]) + at(lo[0], lo[1], hi[2]) + at(lo[0], hi[1], lo[2]) +
+               at(hi[0], lo[1], lo[2]) - at(lo[0], lo[1], lo[2]);
+    }
+
+    /// Whether the three planes cutting after cell `ijk` (between layers
+    /// ijk[a] and ijk[a] + 1 on each axis, as VoxelMeshCutter::cut does) leave
+    /// filled voxels in all 8 octants.
+    bool fillsEveryOctant(const VoxelMesh::Index3& ijk) const
+    {
+        for (int o = 0; o < 8; ++o)
+        {
+            VoxelMesh::Index3 lo, hi;
+            for (int a = 0; a < 3; ++a)
+            {
+                const bool high = (o >> a) & 1;
+                lo[a] = high ? ijk[a] + 1 : 0;
+                hi[a] = high ? n_[a] : ijk[a] + 1;
+            }
+            if (count(lo, hi) == 0)
+                return false;
+        }
+        return true;
+    }
+
+private:
+    std::int64_t& at(VoxelMesh::Index i, VoxelMesh::Index j, VoxelMesh::Index k)
+    {
+        return sum_[static_cast<std::size_t>(i + (n_[0] + 1) * (j + (n_[1] + 1) * k))];
+    }
+    std::int64_t at(VoxelMesh::Index i, VoxelMesh::Index j, VoxelMesh::Index k) const
+    {
+        return sum_[static_cast<std::size_t>(i + (n_[0] + 1) * (j + (n_[1] + 1) * k))];
+    }
+
+    VoxelMesh::Index3 n_;
+    std::vector<std::int64_t> sum_;
+};
+
+/// The voxel with the largest boundaryDepth() among those whose three cut
+/// planes leave filled voxels in all 8 octants (FilledCounter::
+/// fillsEveryOctant), so that the first cut along X, Y and Z can close a box
+/// of 8 dual regions. If no voxel qualifies, the deepest voxel overall. Ties
+/// go to the first voxel in grid order, i outermost, then j, then k.
+/// EMPTY_VOXEL for an empty mesh.
+inline VoxelId deepestVoxel(const VoxelMesh& mesh)
+{
+    const BoundaryDistances dist = boundaryDistances(mesh);
+    const FilledCounter filled(mesh);
+    VoxelId best = EMPTY_VOXEL, fallback = EMPTY_VOXEL;
+    std::int32_t bestDepth = -1, fallbackDepth = -1;
+    for (VoxelMesh::Index i = 0; i < mesh.nx(); ++i)
+        for (VoxelMesh::Index j = 0; j < mesh.ny(); ++j)
+            for (VoxelMesh::Index k = 0; k < mesh.nz(); ++k)
+            {
+                const VoxelId v = mesh.id(i, j, k);
+                if (v == EMPTY_VOXEL)
+                    continue;
+                const std::int32_t depth = boundaryDepth(dist(i, j, k));
+                if (depth > fallbackDepth)
+                {
+                    fallbackDepth = depth;
+                    fallback = v;
+                }
+                if (depth > bestDepth && filled.fillsEveryOctant(VoxelMesh::Index3(i, j, k)))
+                {
+                    bestDepth = depth;
+                    best = v;
+                }
+            }
+    return best != EMPTY_VOXEL ? best : fallback;
+}

@@ -1,0 +1,223 @@
+#include "Cubifier.hpp"
+#include "Export.hpp"
+#include "TestUtils.hpp"
+
+#include <Eigen/Eigenvalues>
+
+#include <algorithm>
+#include <filesystem>
+#include <unordered_map>
+
+using test::Index3;
+using test::makeBox;
+
+namespace
+{
+
+void cutXYZ(VoxelMeshCutter& cutter, VoxelId seed)
+{
+    for (const Axis a : {Axis::X, Axis::Y, Axis::Z})
+        cutter.cut(seed, a);
+}
+
+/// Checks the parametrization is inside the unit cube, with corners and
+/// edge paths where they belong.
+void expectWellFormed(const Cubifier& c)
+{
+    const VoxelMeshCutter& cutter = c.cutter();
+    const auto& region = cutter.primaryRegions()[c.primaryIndex()];
+    const VoxelMesh& mesh = cutter.mesh();
+
+    std::unordered_map<VoxelMesh::Index, int> nodeOf;
+    for (std::size_t i = 0; i < c.nodeCount(); ++i)
+        nodeOf[c.nodeCorners()[i]] = static_cast<int>(i);
+
+    for (const auto& p : c.parametric())
+    {
+        ASSERT_TRUE(p.allFinite());
+        EXPECT_GE(p.minCoeff(), -1e-6);
+        EXPECT_LE(p.maxCoeff(), 1 + 1e-6);
+    }
+    for (int k = 0; k < 8; ++k)
+    {
+        const int node = nodeOf.at(mesh.cornerIndex(cutter.node(*region.duals[static_cast<std::size_t>(k)])));
+        EXPECT_TRUE(c.parametric()[static_cast<std::size_t>(node)].isApprox(
+            Eigen::Vector3d(k & 1, (k >> 1) & 1, (k >> 2) & 1)))
+            << "corner " << k;
+        EXPECT_EQ(c.nodeKinds()[static_cast<std::size_t>(node)], Cubifier::Corner);
+    }
+    for (int k = 0; k < 12; ++k)
+    {
+        const auto& path = cutter.primaryEdges()[static_cast<std::size_t>(region.edges[static_cast<std::size_t>(k)])].path;
+        const int axis = VoxelMeshCutter::boxEdgeAxis(k);
+        for (std::size_t s = 0; s < path.size(); ++s)
+            EXPECT_NEAR(c.parametric()[static_cast<std::size_t>(nodeOf.at(path[s]))][axis],
+                        static_cast<double>(s) / static_cast<double>(path.size() - 1), 1e-9);
+    }
+}
+
+} // namespace
+
+TEST(Cubifier, HexStiffnessProperties)
+{
+    std::array<Eigen::Vector3d, 8> X;
+    const int corners[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                               {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+    for (int i = 0; i < 8; ++i)
+        X[static_cast<std::size_t>(i)] = Eigen::Vector3d(corners[i][0], corners[i][1], corners[i][2]) * 2.0;
+    const auto K = Cubifier::hexStiffness(X);
+    EXPECT_TRUE(K.isApprox(K.transpose()));
+    EXPECT_LT(K.rowwise().sum().cwiseAbs().maxCoeff(), 1e-12); // constants are harmonic
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 8, 8>> eig(K);
+    EXPECT_GT(eig.eigenvalues().minCoeff(), -1e-12);
+
+    std::array<Eigen::Vector3d, 8> flat = X;
+    for (auto& p : flat)
+        p.z() = 0;
+    EXPECT_THROW(Cubifier::hexStiffness(flat), CubifierError);
+}
+
+TEST(Cubifier, SolveHarmonicChainIsLinear)
+{
+    // Path graph 0 - 1 - 2 - 3 - 4 with ends fixed to 0 and 1.
+    std::vector<Eigen::Triplet<double>> t;
+    for (int i = 0; i < 4; ++i)
+    {
+        t.emplace_back(i, i, 1);
+        t.emplace_back(i + 1, i + 1, 1);
+        t.emplace_back(i, i + 1, -1);
+        t.emplace_back(i + 1, i, -1);
+    }
+    Eigen::SparseMatrix<double> K(6, 6); // node 5 is isolated
+    K.setFromTriplets(t.begin(), t.end());
+    std::vector<bool> fixed{true, false, false, false, true, false};
+    std::vector<double> values{0, 0, 0, 0, 1, 0};
+    EXPECT_EQ(Cubifier::solveHarmonic(K, fixed, values), 1u);
+    for (int i = 0; i < 5; ++i)
+    {
+        EXPECT_NEAR(values[static_cast<std::size_t>(i)], i / 4.0, 1e-9);
+        EXPECT_TRUE(fixed[static_cast<std::size_t>(i)]);
+    }
+    EXPECT_FALSE(fixed[5]);
+}
+
+TEST(Cubifier, BoxMapsLinearly)
+{
+    const VoxelMesh mesh = makeBox(4, 4, 4);
+    VoxelMeshCutter cutter(mesh);
+    cutXYZ(cutter, mesh.id(1, 1, 1));
+    cutter.computePrimaryRegions();
+    const Cubifier c(cutter, 0);
+
+    EXPECT_EQ(c.nodeCount(), 125u);
+    EXPECT_EQ(c.hexes().size(), 64u);
+    EXPECT_EQ(c.conflicts(), 0);
+    EXPECT_EQ(c.invertedCount(), 0);
+    for (std::size_t i = 0; i < c.nodeCount(); ++i)
+        EXPECT_LT((c.parametric()[i] - c.nodePosition(static_cast<int>(i)) / 4.0).norm(), 1e-6);
+    int kinds[4] = {};
+    for (const auto k : c.nodeKinds())
+        ++kinds[k];
+    EXPECT_EQ(kinds[Cubifier::Corner], 8);
+    EXPECT_EQ(kinds[Cubifier::EdgeNode], 12 * 3);
+    EXPECT_EQ(kinds[Cubifier::Surface], 6 * 9);
+    EXPECT_EQ(kinds[Cubifier::Interior], 27);
+    expectWellFormed(c);
+
+    // A linear map: perfect quality, uniform distortion.
+    for (const double sj : c.scaledJacobians())
+        EXPECT_NEAR(sj, 1.0, 1e-9);
+    EXPECT_NEAR(c.maxDistortion(), 1.0 / 64.0, 1e-9); // (1 / 4)^3
+    for (const auto& d : c.normalizedDistortions())
+        for (const double x : d)
+            EXPECT_NEAR(x, 1.0, 1e-9);
+}
+
+TEST(Cubifier, EachOfEightBoxesMapsLinearly)
+{
+    const VoxelMesh mesh = makeBox(6, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    for (const Axis a : {Axis::X, Axis::Y, Axis::Z})
+    {
+        cutter.cut(mesh.id(1, 1, 1), a);
+        cutter.cut(mesh.id(3, 3, 3), a);
+    }
+    cutter.computePrimaryRegions();
+    ASSERT_EQ(cutter.primaryRegions().size(), 8u);
+    for (std::size_t p = 0; p < 8; ++p)
+    {
+        const Cubifier c(cutter, p);
+        EXPECT_EQ(c.invertedCount(), 0);
+        // Each region is a 3 x 3 x 3 box: (u, v, w) = (x - x0) / 3.
+        Eigen::Vector3d lo = Eigen::Vector3d::Constant(1e9);
+        for (std::size_t i = 0; i < c.nodeCount(); ++i)
+            lo = lo.cwiseMin(c.nodePosition(static_cast<int>(i)));
+        for (std::size_t i = 0; i < c.nodeCount(); ++i)
+            EXPECT_LT((c.parametric()[i] - (c.nodePosition(static_cast<int>(i)) - lo) / 3.0).norm(), 1e-6);
+        expectWellFormed(c);
+    }
+}
+
+TEST(Cubifier, BumpedBoxStaysInsideUnitCube)
+{
+    VoxelMesh mesh(6, 6, 8);
+    for (int k = 0; k < 6; ++k)
+        for (int j = 0; j < 6; ++j)
+            for (int i = 0; i < 6; ++i)
+                mesh.addVoxel(i, j, k);
+    for (int k = 6; k < 8; ++k)
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 2; ++i)
+                mesh.addVoxel(i, j, k);
+    VoxelMeshCutter cutter(mesh);
+    cutXYZ(cutter, mesh.id(2, 2, 2));
+    cutter.computePrimaryRegions();
+    ASSERT_EQ(cutter.primaryRegions().size(), 1u);
+    const Cubifier c(cutter, 0);
+    expectWellFormed(c);
+    EXPECT_EQ(c.jacobians().size(), c.hexes().size());
+
+    ASSERT_EQ(c.scaledJacobians().size(), c.hexes().size());
+    ASSERT_EQ(c.distortions().size(), c.hexes().size());
+    double largest = -1;
+    for (std::size_t h = 0; h < c.hexes().size(); ++h)
+    {
+        EXPECT_GE(c.scaledJacobians()[h], -1.0 - 1e-12);
+        EXPECT_LE(c.scaledJacobians()[h], 1.0 + 1e-12);
+        for (const double x : c.distortions()[h])
+            largest = std::max(largest, x);
+    }
+    EXPECT_DOUBLE_EQ(c.maxDistortion(), largest);
+    double maxNormalized = -1e9;
+    for (const auto& d : c.normalizedDistortions())
+        for (const double x : d)
+        {
+            EXPECT_LE(x, 1.0 + 1e-12);
+            maxNormalized = std::max(maxNormalized, x);
+        }
+    EXPECT_DOUBLE_EQ(maxNormalized, 1.0);
+}
+
+TEST(Cubifier, BadIndexThrows)
+{
+    const VoxelMesh mesh = makeBox(2, 2, 2);
+    VoxelMeshCutter cutter(mesh);
+    EXPECT_THROW(Cubifier(cutter, 0), std::out_of_range);
+}
+
+TEST(Cubifier, ExportParametric)
+{
+    test::TempDir dir;
+    const VoxelMesh mesh = makeBox(4, 4, 4);
+    VoxelMeshCutter cutter(mesh);
+    cutXYZ(cutter, mesh.id(1, 1, 1));
+    cutter.computePrimaryRegions();
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+    const auto files = exportParametric(cubifiers, dir.file("out"));
+    ASSERT_EQ(files.size(), 2u);
+    for (const auto& f : files)
+        EXPECT_TRUE(std::filesystem::exists(f)) << f;
+    EXPECT_TRUE(std::filesystem::exists(dir.file("out_parametric/out_parametric_0.vtu")));
+    EXPECT_TRUE(std::filesystem::exists(dir.file("out_mapping/out_mapping_0.vtu")));
+}

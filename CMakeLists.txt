@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(Hexcentric LANGUAGES C CXX)  # C needed by VTK's MPI dependency
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(HEXCENTRIC_BUILD_TESTS "Build the test suite (needs GoogleTest)" ON)
+
+# Dependencies
+find_package(Eigen3 REQUIRED NO_MODULE)
+# Workaround: Arch's VTK asks for FastFloat 8 but 9 is installed (header-only,
+# compatible). Finding it first provides the FastFloat::fast_float target.
+find_package(FastFloat QUIET)
+
+find_package(VTK REQUIRED COMPONENTS
+  CommonCore
+  CommonDataModel
+  RenderingCore
+  RenderingOpenGL2
+  InteractionStyle
+  IOLegacy
+  IOXML
+)
+
+# Everything but main(), shared by the application and the tests.
+add_library(hexcentric_core STATIC
+  src/VoxelExporter.cpp
+  src/VoxelMeshLoader.cpp
+  src/VoxelMeshCutter.cpp
+  src/QuadMeshExporter.cpp
+  src/MeshRegionBoundaries.cpp
+  src/RegionExporter.cpp
+  src/PolylineExporter.cpp
+  src/Export.cpp
+  src/Cubifier.cpp
+  src/CutFinder.cpp
+)
+target_include_directories(hexcentric_core PUBLIC src)
+target_link_libraries(hexcentric_core PUBLIC
+  Eigen3::Eigen
+  ${VTK_LIBRARIES}
+)
+
+add_executable(hexcentric src/main.cpp)
+target_link_libraries(hexcentric PRIVATE hexcentric_core)
+
+# Registers VTK's object factories (e.g. the OpenGL backend) in each target.
+vtk_module_autoinit(
+  TARGETS hexcentric_core hexcentric
+  MODULES ${VTK_LIBRARIES}
+)
+
+if(HEXCENTRIC_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
