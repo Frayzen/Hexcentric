@@ -106,7 +106,8 @@ void VoxelMesh::updateBoundaryNormals() {
             layerParentId = parents[layerParentId][a];
           region.facesNormals[a] = regions[layerParentId].boundaryNormals[a];
         } while (region.facesNormals[a] == ZERO && curAxis != a);
-        assert(region.facesNormals[a] != ZERO);
+        if (region.facesNormals[a] == ZERO)
+          THROW("Unexpected zero while updating boundary normals")
       }
     }
   }
@@ -139,8 +140,9 @@ Eigen::Vector2i VoxelMesh::getCoordsInSlice(Axis axis,
 
 std::tuple<CutFlagTensor, std::set<DualRegionId>, std::set<DualRegionId>,
            std::set<DualRegionId>>
-VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
-  assert(axis >= 0 && axis < DIMENSION);
+VoxelMesh::computeCutRegions(Axis axis, Voxel origin) {
+  if (axis < 0 || axis > DIMENSION)
+    THROW("UNEXPECTED AXIS IN computeCutRegions")
 
   const Voxel dimensions = bounds();
   const SliceId splittingSlice = origin[axis];
@@ -174,6 +176,8 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
     const Voxel voxel = queue.front();
     queue.pop();
 
+    voxelToCutVisibility(voxel.x(), voxel.y(), voxel.z())[axis] = true;
+
     for (Axis neighborAxis = 0; neighborAxis < DIMENSION; ++neighborAxis) {
       if (neighborAxis == axis)
         continue;
@@ -181,6 +185,9 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
       for (int direction : {-1, 1}) {
         Voxel neighbor = voxel;
         neighbor[neighborAxis] += direction;
+
+        Voxel neighborBelow = neighbor;
+        neighborBelow[axis]--;
 
         const Eigen::Vector2i coords = getCoordsInSlice(axis, neighbor);
 
@@ -192,6 +199,10 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
           continue;
 
         if (voxels(neighbor.x(), neighbor.y(), neighbor.z()) == NO_VOXEL)
+          continue;
+
+        if (voxels(neighborBelow.x(), neighborBelow.y(), neighborBelow.z()) ==
+            NO_VOXEL)
           continue;
 
         cut(coords.x(), coords.y()) = true;
@@ -231,9 +242,16 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
 
     encounteredRegions.insert(seedRegion);
 
+    std::array<bool, DIMENSION> mask = {false, false, false};
+    mask[axis] = true;
+
     while (!sideQueue.empty()) {
       const Voxel voxel = sideQueue.front();
       sideQueue.pop();
+
+      for (Voxel v : getCrossNeighbours(voxel, mask))
+        voxelToCutVisibility(voxel.x(), voxel.y(), voxel.z())[axis] |=
+            voxelToCutVisibility(v.x(), v.y(), v.z())[axis];
 
       const DualRegionId currentRegionId =
           voxelToRegion(voxel.x(), voxel.y(), voxel.z());
@@ -276,7 +294,14 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
             // Do not change region outside the projected cut.
             const Eigen::Vector2i coords = getCoordsInSlice(axis, voxel);
 
-            if (!cut(coords.x(), coords.y())) {
+            const DualRegion &neighborRegion = regions[neighborRegionId];
+
+            SliceId sliceId = origin[axis];
+
+            bool canCross = cut(coords.x(), coords.y());
+            canCross &= neighborRegion.startSlices[axis] <= sliceId &&
+                        neighborRegion.endSlices[axis] >= sliceId;
+            if (!canCross) {
               sideNeighbors.insert(neighborRegionId);
               continue;
             }
@@ -325,20 +350,36 @@ VoxelMesh::computeCutRegions(Axis axis, Voxel origin) const {
   return {flags, encounteredRegions, topRegionNeighbors, bottomRegionNeighbors};
 }
 
-bool VoxelMesh::cut(Axis axis, Voxel origin) {
-  if (getId(origin) == NO_VOXEL)
-    return false;
-  Voxel belowOrigin = origin;
-  belowOrigin[axis]--;
-  if (getId(belowOrigin) == NO_VOXEL)
-    return false;
-  SliceId splittingSlice = origin[axis];
+void VoxelMesh::cut(Axis axis, Voxel origin) {
+  cutHistory[axis].push_back(origin[axis]);
+  std::array<bool, DIMENSION> inverteMask = {false, false, false};
+  inverteMask[axis] = true;
   std::array<bool, DIMENSION> mask = {true, true, true};
   mask[axis] = false;
+
+  if (getId(origin) == NO_VOXEL)
+    THROW("The cutting is not filled")
+  DualRegionId originDualRegionId =
+      voxelToRegion(origin.x(), origin.y(), origin.z());
+  for (Voxel v : getCrossNeighbours(origin, inverteMask)) {
+    if (voxelToRegion(v.x(), v.y(), v.z()) != originDualRegionId)
+      THROW("Trying to cut on a cut is not valid")
+  }
+
+  SliceId splittingSlice = origin[axis];
   auto [flags, encounteredRegions, topRegionNeighbors, bottomRegionNeighbors] =
       computeCutRegions(axis, origin);
-  if (encounteredRegions.size() < 4 && regions.size() > 7)
-    return false;
+  if (regions.size() > 7) {
+    for (Axis a = 0; a < DIMENSION; a++) {
+      if (a == axis)
+        continue;
+      if (!voxelToCutVisibility(origin.x(), origin.y(), origin.z())[a])
+        THROW("The cut is invalid because it cannot see axis" +
+              std::to_string(a));
+    }
+    if (encounteredRegions.size() < 4)
+      THROW("The cut is invalid because it doesnt cut 2 other plans")
+  }
   std::vector<DualRegionId> cutRegionToNewRegion(regions.size(),
                                                  NO_DUAL_REGION);
   for (DualRegionId cutRegionId : encounteredRegions) {
@@ -352,7 +393,12 @@ bool VoxelMesh::cut(Axis axis, Voxel origin) {
         newRegionVoxels.push_back(v);
         voxelToRegion(v.x(), v.y(), v.z()) = newRegion.id;
       } else {
-        assert(flags(v.x(), v.y(), v.z()) == CutFlag::BottomRegion);
+        if (flags(v.x(), v.y(), v.z()) != CutFlag::BottomRegion) {
+          std::cerr << "GOT WEIRD VALUE "
+                    << static_cast<int>(flags(v.x(), v.y(), v.z()))
+                    << std::endl;
+          THROW("Invalid BottomRegion");
+        }
         cutRegionVoxels.push_back(v);
       }
     }
@@ -394,7 +440,6 @@ bool VoxelMesh::cut(Axis axis, Voxel origin) {
         i->regionId = cutRegionToNewRegion[i->regionId];
     }
   }
-  return true;
 }
 
 std::vector<Voxel> VoxelMesh::getCubeNeighbours(const Voxel &v) const {
@@ -454,6 +499,8 @@ void VoxelMesh::buildMesh(size_t amountVoxelMaxSide) {
   voxelToRegion.resize(dimensions.x(), dimensions.y(), dimensions.z());
   voxelBoundaryFlag.resize(dimensions.x(), dimensions.y(), dimensions.z());
   voxelEdgeFlag.resize(dimensions.x(), dimensions.y(), dimensions.z());
+  voxelToCutVisibility.resize(dimensions.x(), dimensions.y(), dimensions.z());
+  voxelToCutVisibility.setConstant({false, false, false});
 
   voxelPathFlag.resize(dimensions.x(), dimensions.y(), dimensions.z());
   voxelPathFlag.setConstant(NO_AXIS);
@@ -503,7 +550,8 @@ Voxel VoxelMesh::findCorner(DualRegion &r) {
 
   for (Axis d = 0; d < DIMENSION; d++) {
 
-    assert(r.boundaryNormals[d] != UNDEFINED);
+    if (r.boundaryNormals[d] == UNDEFINED)
+      THROW("Unexpected boundary normal in findCorner");
 
     if (r.boundaryNormals[d] == ZERO) {
       target[d] = (r.startSlices[d] + r.endSlices[d]) / 2;
@@ -516,7 +564,8 @@ Voxel VoxelMesh::findCorner(DualRegion &r) {
         r.boundaryNormals[d] == POSITIVE ? r.endSlices[d] : r.startSlices[d];
   }
 
-  assert(numNormals > 0);
+  if (numNormals <= 0)
+    THROW("Unexpected numNormals in findCorner");
 
   const Voxel dimensions = bounds();
 
@@ -675,7 +724,8 @@ bool VoxelMesh::isCutAllowed(Axis a, const Voxel &v) {
 }
 
 void VoxelMesh::saveDotfile(Axis a, std::string filename) {
-  assert(a >= 0 && a < DIMENSION);
+  if (a < 0 || a >= DIMENSION)
+    THROW("Unexpected axis in saveDotfile");
 
   std::ofstream file(filename);
 
@@ -712,4 +762,182 @@ void VoxelMesh::saveDotfile(Axis a, std::string filename) {
   }
 
   file << "}\n";
+}
+
+// Voxel VoxelMesh::findFurthestFromBoundary() const {
+
+//   const Eigen::Index nx = voxels.dimension(0);
+//   const Eigen::Index ny = voxels.dimension(1);
+//   const Eigen::Index nz = voxels.dimension(2);
+
+//   using Index = Eigen::Vector3i;
+
+//   const int INF = std::numeric_limits<int>::max();
+
+//   Eigen::Tensor<int, 3> distance(nx, ny, nz);
+//   distance.setConstant(INF);
+
+//   constexpr int di[6] = {-1, 1, 0, 0, 0, 0};
+//   constexpr int dj[6] = {0, 0, -1, 1, 0, 0};
+//   constexpr int dk[6] = {0, 0, 0, 0, -1, 1};
+
+//   using QueueEntry = std::tuple<int, int, int, int>;
+//   std::queue<QueueEntry> queue;
+
+//   // Initialize actual surface voxels.
+//   for (Eigen::Index i = 0; i < nx; ++i) {
+//     for (Eigen::Index j = 0; j < ny; ++j) {
+//       for (Eigen::Index k = 0; k < nz; ++k) {
+
+//         if (voxels(i, j, k) == NO_VOXEL) {
+//           continue;
+//         }
+
+//         bool boundary = false;
+
+//         for (int n = 0; n < 6; ++n) {
+
+//           const Eigen::Index ni = i + di[n];
+//           const Eigen::Index nj = j + dj[n];
+//           const Eigen::Index nk = k + dk[n];
+
+//           // Outside the volume counts as empty.
+//           if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz
+//           ||
+//               voxels(ni, nj, nk) == NO_VOXEL) {
+
+//             boundary = true;
+//             break;
+//           }
+//         }
+
+//         if (boundary) {
+//           distance(i, j, k) = 0;
+
+//           queue.emplace(0, static_cast<int>(i), static_cast<int>(j),
+//                         static_cast<int>(k));
+//         }
+//       }
+//     }
+//   }
+
+//   // Multi-source BFS from the actual surface.
+//   while (!queue.empty()) {
+
+//     const auto [d, i, j, k] = queue.front();
+//     queue.pop();
+
+//     for (int n = 0; n < 6; ++n) {
+
+//       const int ni = i + di[n];
+//       const int nj = j + dj[n];
+//       const int nk = k + dk[n];
+
+//       if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz) {
+//         continue;
+//       }
+
+//       if (voxels(ni, nj, nk) == NO_VOXEL) {
+//         continue;
+//       }
+
+//       if (distance(ni, nj, nk) > d + 1) {
+
+//         distance(ni, nj, nk) = d + 1;
+
+//         queue.emplace(d + 1, ni, nj, nk);
+//       }
+//     }
+//   }
+
+//   // Find the voxel furthest from the actual surface.
+//   // Find the voxel furthest from the actual surface.
+//   int maxDistance = -1;
+//   Index result(-1, -1, -1);
+
+//   for (Eigen::Index i = 0; i < nx; ++i) {
+//     for (Eigen::Index j = 0; j < ny; ++j) {
+//       for (Eigen::Index k = 0; k < nz; ++k) {
+
+//         if (voxels(i, j, k) == NO_VOXEL) {
+//           continue;
+//         }
+
+//         const int d = distance(i, j, k);
+
+//         if (d > maxDistance) {
+//           maxDistance = d;
+//           result = Index(static_cast<int>(i), static_cast<int>(j),
+//                          static_cast<int>(k));
+//         }
+//       }
+//     }
+//   }
+
+//   return result;
+// }
+
+Voxel VoxelMesh::findFurthestFromBoundary() const {
+
+  const SliceId nx = voxels.dimension(0);
+  const SliceId ny = voxels.dimension(1);
+  const SliceId nz = voxels.dimension(2);
+
+  constexpr int dx[6] = {-1, 1, 0, 0, 0, 0};
+  constexpr int dy[6] = {0, 0, -1, 1, 0, 0};
+  constexpr int dz[6] = {0, 0, 0, 0, -1, 1};
+
+  int maxDistance = -1;
+  Voxel result(-1, -1, -1);
+
+  for (int i = 0; i < nx; ++i) {
+    for (int j = 0; j < ny; ++j) {
+      for (int k = 0; k < nz; ++k) {
+
+        if (voxels(i, j, k) == NO_VOXEL) {
+          continue;
+        }
+
+        int distances[3] = {0, 0, 0};
+
+        // Find nearest surface along each axis.
+        for (int axis = 0; axis < 3; ++axis) {
+
+          int minDist = std::numeric_limits<int>::max();
+
+          for (int dir = 0; dir < 2; ++dir) {
+
+            int dist = 0;
+
+            while (true) {
+
+              ++dist;
+
+              const int ni = i + dist * dx[2 * axis + dir];
+              const int nj = j + dist * dy[2 * axis + dir];
+              const int nk = k + dist * dz[2 * axis + dir];
+
+              if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny ||
+                  nk >= nz || voxels(ni, nj, nk) == NO_VOXEL) {
+                break;
+              }
+            }
+
+            minDist = std::min(minDist, dist);
+          }
+
+          distances[axis] = minDist;
+        }
+
+        const int totalDistance = distances[0] + distances[1] + distances[2];
+
+        if (totalDistance > maxDistance) {
+          maxDistance = totalDistance;
+          result = Voxel(i, j, k);
+        }
+      }
+    }
+  }
+
+  return result;
 }

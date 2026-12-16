@@ -43,4 +43,7 @@ constexpr double gaussValue = 0.5773502691896257645;
 const std::array<Voxel, 6> signedDirections = {Voxel(1, 0, 0), Voxel(-1, 0, 0),
                                                Voxel(0, 1, 0), Voxel(0, -1, 0),
                                                Voxel(0, 0, 1), Voxel(0, 0, -1)};
+
+#define THROW(Message) throw std::runtime_error(Message);
+
 #endif

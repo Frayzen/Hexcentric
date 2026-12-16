@@ -21,7 +21,10 @@ public:
   std::vector<Voxel> hexToVoxel;
 
   std::vector<double> hexToDistorsion;
+  std::vector<double> hexToJacDet;
   std::vector<double> hexToScaledJacobian;
+  std::vector<double> hexToValue;
+  std::vector<Axis> hexToAxis;
 
   const SurfaceMesh &surfaceMesh;
   const VoxelMesh &mesh;

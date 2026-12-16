@@ -51,6 +51,7 @@ public:
   TetrahedralMesh &tetMesh;
   size_t nbVoxel;
 
+  std::array<std::vector<SliceId>, DIMENSION> cutHistory;
   Eigen::Tensor<VoxelId, DIMENSION> voxels;
   Eigen::Tensor<DualRegionId, DIMENSION> voxelToRegion;
   Eigen::Tensor<bool, DIMENSION> voxelBoundaryFlag;
@@ -58,6 +59,8 @@ public:
   Eigen::Tensor<Axis, DIMENSION> voxelPathFlag;
   Eigen::Tensor<std::array<IntegerSign, DIMENSION>, DIMENSION> voxelNormals;
   std::vector<Voxel> idToVoxel;
+
+  Eigen::Tensor<Eigen::Vector3<bool>, DIMENSION> voxelToCutVisibility;
 
   std::vector<DualRegion> regions;
 
@@ -75,7 +78,7 @@ public:
 
   // return true if the cut happened correctly
   // it could return false if a cut already happened on this slide for this axis
-  bool cut(Axis axis, Voxel origin);
+  void cut(Axis axis, Voxel origin);
   std::vector<Voxel> findCorners();
   std::vector<VoxelPath> findPaths();
 
@@ -95,7 +98,7 @@ public:
 
   std::tuple<CutFlagTensor, std::set<DualRegionId>, std::set<DualRegionId>,
              std::set<DualRegionId>>
-  computeCutRegions(Axis axis, Voxel origin) const;
+  computeCutRegions(Axis axis, Voxel origin);
 
   std::vector<Voxel>
   getCrossNeighbours(const Voxel &v,
@@ -104,6 +107,22 @@ public:
   std::vector<Voxel> getCubeNeighbours(const Voxel &v) const;
 
   void saveDotfile(Axis a, std::string filename);
+
+  Voxel findFurthestFromBoundary() const;
+
+  bool canCut(Voxel &v, Axis cutAxis) const {
+    for (Axis a = 0; a < DIMENSION; a++) {
+      if (a == cutAxis)
+        continue;
+      if (!voxelToCutVisibility(v.x(), v.y(), v.z())[a])
+        return false;
+    }
+    for (SliceId previousCuts : cutHistory[cutAxis]) {
+      if (std::abs(v[cutAxis] - previousCuts) < 2)
+        return false;
+    }
+    return true;
+  };
 };
 
 #endif

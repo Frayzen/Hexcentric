@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <queue>
+#include <string>
 #include <vector>
 
 void PrimalRegion::reorderDualRegionsToVTK(const VoxelMesh &mesh) {
@@ -192,30 +193,51 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
       *voxelToPrimalRegionIdsPtr;
   voxelToPrimalRegionIds.setConstant(NO_PRIMAL_REGION);
 
+  std::vector<std::array<DualRegionId, DIMENSION>> dualParents(
+      m.regions.size(), {NO_DUAL_REGION, NO_DUAL_REGION, NO_DUAL_REGION});
+  for (const DualRegion &region : m.regions) {
+    for (Axis a = 0; a < DIMENSION; a++)
+      for (const DualRegionInterface &i : region.children[a])
+        dualParents[i.regionId][a] = region.id;
+  }
+
+  std::vector<Voxel> dualRegionToParametricOffset(m.regions.size());
+  std::vector<bool> processedDualRegion(m.regions.size(), false);
+  std::queue<DualRegionId> queue;
+  for (const DualRegion &dr : m.regions) {
+    if (dr.startSlices == Voxel::Zero()) {
+      queue.push(dr.id);
+      dualRegionToParametricOffset[dr.id] = Voxel::Zero();
+      processedDualRegion[dr.id] = true;
+    }
+  }
+  while (!queue.empty()) {
+    DualRegionId drId = queue.front();
+    queue.pop();
+    for (Axis a = 0; a < DIMENSION; a++) {
+      DualRegionId childId = dualParents[drId][a];
+      if (childId == NO_DUAL_REGION || processedDualRegion[childId])
+        continue;
+      dualRegionToParametricOffset[childId] =
+          dualRegionToParametricOffset[drId];
+      dualRegionToParametricOffset[childId][a]++;
+      processedDualRegion[childId] = true;
+      queue.push(childId);
+    }
+  }
+
   for (const DualRegion &region : m.regions) {
     bool missingChild = false;
     std::set<DualRegionId> dualRegionIds = getBox(m, region.id, missingChild);
     if (missingChild)
       continue;
-    Voxel parametricOffset = Voxel::Zero();
-    for (Axis a = 0; a < DIMENSION; ++a) {
-      DualRegionId cur = region.id;
-      size_t coord = 0;
-      while (!m.regions[cur].children[a].empty()) {
-        assert(m.regions[cur].children[a].size() == 1);
-        cur = m.regions[cur].children[a][0].regionId;
-        coord++;
-      }
-      parametricOffset[a] = coord;
-    }
-
     assert(dualRegionIds.size() == 8);
 
     PrimalRegion &primalRegion =
         primalRegions.emplace_back(m, voxelToPrimalRegionIdsPtr);
     primalRegion.id = primalRegions.size() - 1;
 
-    primalRegion.parametricOffset = parametricOffset;
+    primalRegion.parametricOffset = dualRegionToParametricOffset[region.id];
 
     size_t i = 0;
 
@@ -225,13 +247,6 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
     }
 
     primalRegion.reorderDualRegionsToVTK(m);
-  }
-  std::vector<std::array<DualRegionId, DIMENSION>> dualParents(
-      m.regions.size(), {NO_DUAL_REGION, NO_DUAL_REGION, NO_DUAL_REGION});
-  for (const DualRegion &region : m.regions) {
-    for (Axis a = 0; a < DIMENSION; a++)
-      for (const DualRegionInterface &i : region.children[a])
-        dualParents[i.regionId][a] = region.id;
   }
 
   std::vector<Voxel> dualRegionToCorner(m.regions.size());
@@ -281,7 +296,8 @@ std::vector<PrimalRegion> buildPrimalRegions(const VoxelMesh &m) {
       cornerCandidate = candidate;
       voxelCandidate = v;
     }
-    assert(minDistance != INFINITY);
+    if (minDistance == INFINITY)
+      THROW("Didnt find any corner for " + std::to_string(dr.id));
     dualRegionToCorner[dr.id] = cornerCandidate;
     dualRegionToCornerVoxel[dr.id] = voxelCandidate;
   }

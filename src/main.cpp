@@ -17,121 +17,224 @@
 #include <iostream>
 #include <string>
 
+#include <fstream>
+#include <string>
+#include <vector>
+
+void exportPVD(const std::string &filename,
+               const std::vector<std::string> &vtuFiles) {
+  std::ofstream pvd(filename);
+
+  pvd << "<?xml version=\"1.0\"?>\n";
+  pvd << "<VTKFile type=\"Collection\" version=\"0.1\" "
+         "byte_order=\"LittleEndian\">\n";
+  pvd << "  <Collection>\n";
+
+  for (size_t i = 0; i < vtuFiles.size(); ++i) {
+    pvd << "    <DataSet timestep=\"0\" group=\"\" part=\"" << i << "\" file=\""
+        << vtuFiles[i] << "\"/>\n";
+  }
+
+  pvd << "  </Collection>\n";
+  pvd << "</VTKFile>\n";
+}
+
 int main(int argc, char *argv[]) {
   if (argc != 2) {
     std::cerr << "Usage: " << argv[0] << " <mesh-file.vtu|mesh-file.vtk>\n";
     return EXIT_FAILURE;
   }
-
   TetrahedralMesh tetMesh;
   if (!loadTetrahedralMesh(argv[1], tetMesh)) {
     return EXIT_FAILURE;
   }
-
   std::cout << "READ MESH" << std::endl;
-  VoxelMesh mesh(tetMesh, 30);
+  VoxelMesh mesh(tetMesh, 32);
   mesh.voxelSize = 1;
   mesh.origin = Vertex(0, 0, 0);
   std::cout << "FINISH MESH" << std::endl;
 
   std::vector<Voxel> junctions;
+  std::vector<PrimalRegion> primalRegions;
+  try {
+
 // #define COMPUTEJUNCTIONS
 #ifdef COMPUTEJUNCTIONS
-  // #include "junctions.hpp"
-  SurfacePatches patches = buildSurfacePatches(tetMesh);
-  std::vector<size_t> patchIds(tetMesh.nbBoundaryFace);
-  std::fill(patchIds.begin(), patchIds.end(), 0);
-  size_t curPatch = 0;
-  for (auto patch : patches.patches) {
-    for (FaceId f : patch) {
-      patchIds[f] = curPatch;
-      assert(f < tetMesh.nbBoundaryFace);
+    // #include "junctions.hpp"
+    SurfacePatches patches = buildSurfacePatches(tetMesh);
+    std::vector<size_t> patchIds(tetMesh.nbBoundaryFace);
+    std::fill(patchIds.begin(), patchIds.end(), 0);
+    size_t curPatch = 0;
+    for (auto patch : patches.patches) {
+      for (FaceId f : patch) {
+        patchIds[f] = curPatch;
+        assert(f < tetMesh.nbBoundaryFace);
+      }
+      curPatch++;
     }
-    curPatch++;
-  }
 
-  junctions = computeMedialAxisJunctions(mesh, patches);
-  std::cout << "FOUND " << junctions.size() << " JUNCTIONS " << std::endl;
+    junctions = computeMedialAxisJunctions(mesh, patches);
+    std::cout << "FOUND " << junctions.size() << " JUNCTIONS " << std::endl;
 
-  MeshSaver tetMeshSaver(tetMesh, "patches.vtu");
-  tetMeshSaver.addField<ElementType::FaceBoundaryType>("patchIds", patchIds);
-  tetMeshSaver.saveMesh();
-  tetMeshSaver.saveFaces();
+    MeshSaver tetMeshSaver(tetMesh, "patches.vtu");
+    tetMeshSaver.addField<ElementType::FaceBoundaryType>("patchIds", patchIds);
+    tetMeshSaver.saveMesh();
+    tetMeshSaver.saveFaces();
 #endif
 
-  // B6
-  // Voxel mid = mesh.bounds() / 3;
-  // for (Axis d = 0; d < DIMENSION; d++) {
-  //   mesh.cut(d, mid);
-  // }
-  // mid.y() *= 2;
-  // mid.z() *= 2;
-  // for (Axis d = 1; d < DIMENSION; d++) {
-  //   mesh.cut(d, mid);
-  // }
-  // Voxel t(mesh.bounds().x() - 8, 5, 5);
-  // mesh.cut(0, t);
+    Voxel furthest = mesh.findFurthestFromBoundary();
+    std::cout << "FOUND FURTHEST " << furthest.transpose() << std::endl;
+    for (Axis d = 0; d < 3; d++) {
+      mesh.cut(d, furthest);
+    }
 
-  // B0
-  Voxel mid = mesh.bounds() / 2;
-  for (Axis d = 0; d < DIMENSION; d++) {
-    mesh.cut(d, mid);
-  }
-  // mesh.cut(2, mesh.bounds() / 4);
-  // mesh.cut(0, mesh.bounds() / 7);
-  // mesh.cut(0, (6 * mesh.bounds()) / 7);
-  // mid.y() *= 2;
-  // mid.z() *= 2;
-  // for (Axis d = 1; d < DIMENSION; d++) {
-  //   mesh.cut(d, mid);
-  // }
+    // B6
+    // Voxel mid = mesh.bounds() / 3;
+    // for (Axis d = 0; d < DIMENSION; d++) {
+    //   assert(mesh.cut(d, mid));
+    // }
+    // mid.y() *= 2;
+    // mid.z() *= 2;
+    // for (Axis d = 1; d < DIMENSION; d++) {
+    //   mesh.cut(d, mid);
+    // }
+    // Voxel t(mesh.bounds().x() - 8, 5, 5);
+    // mesh.cut(0, t);
 
-  // Voxel t(mesh.bounds().x() - 8, 5, 5);
-  // mesh.cut(0, t);
+    // B0
+    // Voxel mid = mesh.bounds() / 2;
+    // for (Axis d = 0; d < DIMENSION; d++) {
+    //   mesh.cut(d, mid);
+    // }
 
-  // mid = mesh.bounds() / 2;
-  // mid.x() /= 2;
-  // mid.y() *= 1.5;
-  // mid.z() *= 1.3;
-  // for (Axis d = 0; d < DIMENSION; d++) {
-  //   mesh.cut(d, mid);
-  // }
+#define ADD_CUTS
+#ifdef ADD_CUTS
+    const size_t maxCut = 4;
 
-  // mid = Voxel(2, 2, mesh.bounds().z() - 8);
-  // assert(mesh.cut(2, mid));
-  // mesh.cut(0, mesh.bounds() / 7);
-  // mesh.cut(0, (6 * mesh.bounds()) / 7);
+    for (int cutId = 0; cutId < maxCut; cutId++) {
+      mesh.updateBoundaryNormals();
+      primalRegions = buildPrimalRegions(mesh);
+      double worstHexValue = INFINITY;
+      Voxel worstHex;
+      Axis cutAxis;
+      for (PrimalRegion &pr : primalRegions) {
+        double prVolume = (pr.endVoxel - pr.startVoxel).prod();
+        SurfaceMesh surfaceMesh(pr);
+        Cubifier cubifier(surfaceMesh);
+        cubifier.computeHeuristics();
+        for (size_t i = 0; i < cubifier.hexToVoxel.size(); i++) {
+          Voxel voxelCandidate = cubifier.hexToVoxel[i];
+          if (mesh.getCrossNeighbours(voxelCandidate).size() != NB_FACE_PER_HEX)
+            continue;
+          double hexValue = cubifier.hexToValue[i];
+          if (hexValue >= worstHexValue)
+            continue;
+          worstHexValue = hexValue;
+          worstHex = voxelCandidate;
+          cutAxis = cubifier.hexToAxis[i];
+          // std::cout << "FOUND " << i << " FROM " << pr.id << " WITH VALUE "
+          // << worstHexValue << std::endl;
+        }
+      }
+      std::cout << "GOT WORST VALUE " << worstHexValue << std::endl;
+      assert(worstHexValue != INFINITY);
+      DualRegionId dualRegionId =
+          mesh.voxelToRegion(worstHex.x(), worstHex.y(), worstHex.z());
+      DualRegion &dualRegion = mesh.regions[dualRegionId];
+      Voxel distanceToWalls = worstHex - dualRegion.startSlices;
+      distanceToWalls =
+          distanceToWalls.cwiseMin(dualRegion.endSlices - worstHex);
+      double maxDistance = 0;
+      assert(maxDistance != INFINITY);
+      std::cout << "CUTTING " << cutAxis << " AT " << worstHex.transpose()
+                << std::endl;
+      mesh.cut(cutAxis, worstHex);
+      std::cout << "CUT " << cutId << " APPLIED " << std::endl;
+      saveDual("dual.vtu", mesh);
+    }
+    std::cout << "DONE CUTTING " << std::endl;
+#endif
 
-  // mesh.cut(2, mesh.bounds() / 4);
-  // Voxel cut = (3 * mesh.bounds()) / 4;
-  // cut.z() -= 11;
-  // mesh.cut(2, cut);
+    mesh.updateBoundaryNormals();
+    primalRegions = buildPrimalRegions(mesh);
 
-  mesh.updateBoundaryNormals();
+    // mesh.cut(0, mesh.bounds() / 7);
+    // mesh.cut(0, (6 * mesh.bounds()) / 7);
+    // mid = mesh.bounds() / 7;
+    // mesh.cut(2, mid);
+    // mid.x() *= 6;
+    // mesh.cut(2, mid);
+    // mid.y() *= 2;
+    // mid.z() *= 2;
+    // for (Axis d = 1; d < DIMENSION; d++) {
+    //   mesh.cut(d, mid);
+    // }
 
-  // for (Axis d = 0; d < DIMENSION; d++) {
-  //   mesh.saveDotfile(d, "region_adjacency" + std::to_string(d) + ".dot");
-  // }
+    // Voxel t(mesh.bounds().x() - 8, 5, 5);
+    // mesh.cut(0, t);
 
-  std::vector<Voxel> corners;
-  saveDual("dual.vtu", mesh);
+    // mid = mesh.bounds() / 2;
+    // mid.x() /= 2;
+    // mid.y() *= 1.5;
+    // mid.z() *= 1.3;
+    // for (Axis d = 0; d < DIMENSION; d++) {
+    //   mesh.cut(d, mid);
+    // }
+
+    // mid = Voxel(2, 2, mesh.bounds().z() - 8);
+    // assert(mesh.cut(2, mid));
+    // mesh.cut(0, mesh.bounds() / 7);
+    // mesh.cut(0, (6 * mesh.bounds()) / 7);
+
+    // mesh.cut(2, mesh.bounds() / 4);
+    // Voxel cut = (3 * mesh.bounds()) / 4;
+    // cut.z() -= 11;
+    // mesh.cut(2, cut);
+
+    // for (Axis d = 0; d < DIMENSION; d++) {
+    //   mesh.saveDotfile(d, "region_adjacency" + std::to_string(d) + ".dot");
+    // }
+
+    saveDual("dual.vtu", mesh);
 
 #define COMPUTEPRIMALS
 #ifdef COMPUTEPRIMALS
-  std::vector<PrimalRegion> primalRegions = buildPrimalRegions(mesh);
-  size_t i = 0;
-  for (PrimalRegion &pr : primalRegions) {
-    SurfaceMesh surfaceMesh(pr);
-    surfaceMesh.exportMesh("test" + std::to_string(i) + ".vtu");
-    Cubifier cubifier(surfaceMesh);
-    cubifier.computeHeuristics();
-    cubifier.exportMesh("cubifier" + std::to_string(i) + ".vtu");
-    cubifier.exportProjection("cubifierproject" + std::to_string(i) + ".vtu",
-                              0.1);
-    i++;
-  }
-#endif
+    size_t i = 0;
 
+    std::vector<std::string> testFiles;
+    std::vector<std::string> cubifierFiles;
+    std::vector<std::string> projectionFiles;
+
+    for (PrimalRegion &pr : primalRegions) {
+      SurfaceMesh surfaceMesh(pr);
+
+      std::string testFile = "test" + std::to_string(i) + ".vtu";
+      surfaceMesh.exportMesh(testFile);
+      testFiles.push_back(testFile);
+
+      Cubifier cubifier(surfaceMesh);
+      cubifier.computeHeuristics();
+
+      std::string cubifierFile = "cubifier" + std::to_string(i) + ".vtu";
+      cubifier.exportMesh(cubifierFile);
+      cubifierFiles.push_back(cubifierFile);
+
+      std::string projectionFile =
+          "cubifierproject" + std::to_string(i) + ".vtu";
+      cubifier.exportProjection(projectionFile, 0.1);
+      projectionFiles.push_back(projectionFile);
+
+      i++;
+    }
+
+    // Generate one PVD per type
+    exportPVD("test.pvd", testFiles);
+    exportPVD("cubifier.pvd", cubifierFiles);
+    exportPVD("cubifierproject.pvd", projectionFiles);
+#endif
+  } catch (const std::exception &e) {
+    std::cerr << "ERROR WITH " << e.what() << std::endl;
+  }
   VoxelMeshSaver saver(mesh);
 
   std::vector<bool> junctionFlags(mesh.nbVoxel);
