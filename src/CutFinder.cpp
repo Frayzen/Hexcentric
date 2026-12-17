@@ -144,6 +144,16 @@ Vec3 meanStretch(const std::vector<VoxelId>& cluster, const PerVoxel<HexOfVoxel>
     return sum / static_cast<double>(cluster.size());
 }
 
+/// Voxel steps from `start` along `axis` and `dir` while the voxels stay
+/// linked (no cut face, no boundary).
+int stepsUntilCut(const VoxelMeshCutter& cutter, VoxelId start, Axis axis, int dir)
+{
+    int steps = 0;
+    for (VoxelId v = start; cutter.isLinked(v, axis, dir); v = cutter.mesh().neighbour(v, axis, dir))
+        ++steps;
+    return steps;
+}
+
 std::vector<Axis> rankAxes(const VoxelMeshCutter& cutter, const CutCandidate& candidate, AxisRule rule)
 {
     std::vector<Axis> axes;
@@ -163,6 +173,10 @@ std::vector<Axis> rankAxes(const VoxelMeshCutter& cutter, const CutCandidate& ca
             return offCenter[a] > offCenter[b];
         case AxisRule::Distortion:
             return candidate.stretch[a] < candidate.stretch[b];
+        case AxisRule::Reach:
+            return candidate.reach[a] > candidate.reach[b];
+        case AxisRule::Span:
+            return candidate.span[a] > candidate.span[b];
         case AxisRule::ParametricSeparation:
             break;
         }
@@ -207,6 +221,17 @@ CutCandidate findCutCandidate(const VoxelMeshCutter& cutter, const std::vector<C
     candidate.clusterUvw =
         parametricBarycenter(candidate.cluster, heuristics.hexOf, cubifiers, candidate.cubifier);
     candidate.stretch = meanStretch(candidate.cluster, heuristics.hexOf, cubifiers);
+    for (const Axis axis : allAxes)
+    {
+        const int minus = stepsUntilCut(cutter, candidate.worst, axis, -1);
+        const int plus = stepsUntilCut(cutter, candidate.worst, axis, +1);
+        candidate.steps[sideIndex(axis, -1)] = minus;
+        candidate.steps[sideIndex(axis, +1)] = plus;
+        candidate.reach[axisIndex(axis)] = std::max(minus, plus);
+        // A walk of 0: `worst` touches a cut face (or the boundary) normal to
+        // `axis`, i.e. the barycenter lies on that cut: nothing to split.
+        candidate.span[axisIndex(axis)] = (minus == 0 || plus == 0) ? 0 : minus + plus;
+    }
     candidate.axes = rankAxes(cutter, candidate, rule);
     return candidate;
 }

@@ -143,8 +143,11 @@ public:
     void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
 
     /// Why the dual structure is not valid, or empty if it is: valid means the
-    /// primary regions are built, there is at least one, and every voxel is
-    /// claimed by a box.
+    /// primary regions are built and there is at least one. Voxels that the
+    /// node split of their dual region gives to a corner of no box
+    /// (unclaimedVoxelCount()) are fine: they are flooded into the neighbouring
+    /// boxes, distorting them. Every dual region being a corner of a box is
+    /// ensured by canCut() (visibility), not checked here.
     std::string dualStructureError() const;
 
     /// Voxels claimed by no box in the last computePrimaryRegions(), before

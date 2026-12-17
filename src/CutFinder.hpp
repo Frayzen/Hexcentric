@@ -3,6 +3,7 @@
 #include "Cubifier.hpp"
 #include "VoxelMeshCutter.hpp"
 
+#include <array>
 #include <vector>
 
 /// How findCutCandidate() orders the axes to cut along.
@@ -12,6 +13,8 @@ enum class AxisRule
     CenterDistance,       ///< largest |worstUvw - 0.5| first
     Distortion,           ///< smallest stretch (most squeezed) first
     ParametricSeparation, ///< largest |nodeUvw - clusterUvw| first
+    Reach,                ///< largest reach from `worst` (furthest straight walk) first
+    Span,                 ///< largest span (both walks summed) first
 };
 
 /// Where the next cut should go, from the cut heuristic of every primary
@@ -46,6 +49,15 @@ struct CutCandidate
     /// Per axis: mean over the cluster of the length of the column of
     /// d(u, v, w) / dx (Cubifier::mapJacobian).
     VoxelMesh::Vec3 stretch = VoxelMesh::Vec3::Zero();
+    /// Per axis: voxel steps from `worst` along -axis and +axis (index
+    /// sideIndex(axis, dir)) before a cut face or the mesh's boundary.
+    std::array<int, 6> steps{};
+    /// Per axis: max of its two steps, the furthest one can walk from `worst`.
+    VoxelMesh::Index3 reach = VoxelMesh::Index3::Zero();
+    /// Per axis: sum of its two steps, the length of the straight run through
+    /// `worst` between cut faces or boundaries (minus `worst` itself); 0 if
+    /// either step is 0, `worst` then lying on a cut (or the boundary).
+    VoxelMesh::Index3 span = VoxelMesh::Index3::Zero();
     /// Axes allowed at `seed` (VoxelMeshCutter::canCut), best first by the
     /// AxisRule; ties keep X, Y, Z order.
     std::vector<Axis> axes;
@@ -55,4 +67,4 @@ struct CutCandidate
 /// heuristic. Throws std::invalid_argument if `quantile` is not in [0, 1].
 /// The cubifiers must come from `cutter`'s current primary regions.
 CutCandidate findCutCandidate(const VoxelMeshCutter& cutter, const std::vector<Cubifier>& cubifiers,
-                              double quantile = 0.05, AxisRule rule = AxisRule::ParametricSeparation);
+                              double quantile = 0.05, AxisRule rule = AxisRule::Span);

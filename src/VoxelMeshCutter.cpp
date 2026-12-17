@@ -297,9 +297,6 @@ std::string VoxelMeshCutter::dualStructureError() const
         return "primary regions failed: " + primaryRegionError_;
     if (primary_.regions.empty())
         return "no primary region (no box of 8 dual regions)";
-    if (primary_.unclaimedVoxels > 0)
-        return std::to_string(primary_.unclaimedVoxels) +
-               " voxel(s) claimed by no box (a dual region, or a piece of one, is a corner of no box)";
     return {};
 }
 

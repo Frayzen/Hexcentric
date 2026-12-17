@@ -330,7 +330,19 @@ place to cut.
     most squeezed (much world space mapped to little parametric space) first.
     A cut normal to it adds a box boundary across it, so each side maps to a
     whole cube again.
-  - `ParametricSeparation` (default): by decreasing
+  - `Span` (default): with the two walks of `Reach` on each axis, their
+    sum, the length of the straight run through the center voxel between
+    cuts or boundaries. If either walk is 0 the center voxel touches a cut
+    face (or the boundary) normal to the axis: the barycenter lies on that
+    cut, and the span is 0. Axes go by decreasing span, so the cut is normal to
+    the axis along which the center voxel's run is the longest.
+  - `Reach`: from the center voxel, walk voxel by voxel along
+    $-a$ and $+a$ until a cut face or the mesh's boundary (as the depth does
+    for the first cuts, but cut faces stop the walk too). The reach of axis
+    $a$ is the longer of the two walks; axes go by decreasing reach, so the
+    cut is normal to the direction in which the cluster's region extends the
+    furthest.
+  - `ParametricSeparation`: by decreasing
   $|"node"_(u v w) - "cluster"_(u v w)|$. The cluster's $(u, v, w)$ is its
   parametric barycenter: the mean of the centers of its hexahedra (each the
   mean of its nodes) in the center voxel's primary region; hexahedra of other

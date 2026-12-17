@@ -110,23 +110,32 @@ void printCandidate(int cut, const VoxelMesh &mesh,
             << candidate.clusterUvw.transpose() << " -> node uvw "
             << candidate.nodeUvw.transpose() << ", cluster bbox "
             << candidate.clusterSize.transpose() << ", stretch "
-            << candidate.stretch.transpose();
+            << candidate.stretch.transpose() << ", reach "
+            << candidate.reach.transpose() << ", span "
+            << candidate.span.transpose();
 }
 
 /// Tries the candidate's axes in order, keeping the first valid cut.
 bool cutAlongFirstValidAxis(VoxelMeshCutter &cutter,
                             const CutCandidate &candidate) {
+  std::cout << "\n  axes to try:";
+  for (const Axis axis : candidate.axes)
+    std::cout << " " << axisName(axis);
+  for (const Axis axis : allAxes)
+    if (std::find(candidate.axes.begin(), candidate.axes.end(), axis) ==
+        candidate.axes.end())
+      std::cout << " (" << axisName(axis) << " not allowed at the seed)";
+  std::cout << "\n";
   for (const Axis axis : candidate.axes) {
     try {
       cutter.cutValid(candidate.seed, axis);
-      std::cout << ", along " << axisName(axis) << "\n";
+      std::cout << "  " << axisName(axis) << ": cut\n";
       return true;
     } catch (const CutError &e) {
-      std::cout << "\n  " << axisName(axis) << " failed: " << e.what();
+      std::cout << "  " << axisName(axis) << ": REJECTED, " << e.what() << "\n";
     }
   }
-  std::cout << (candidate.axes.empty() ? ": no allowed axis"
-                                       : "\n  no axis worked")
+  std::cout << "  " << (candidate.axes.empty() ? "no allowed axis" : "no axis worked")
             << ", stopping\n";
   return false;
 }
