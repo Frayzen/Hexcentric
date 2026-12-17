@@ -58,7 +58,8 @@ struct CutterVoxelFields
 {
     explicit CutterVoxelFields(const VoxelMesh& mesh)
         : cell(mesh, Vec3i::Constant(-1)), cutFaces(mesh, 0), visibility(mesh, Vec3i::Zero()),
-          canCut(mesh, Vec3i::Zero()), boundaryDepth(mesh, 0), dual(mesh, -1), dualVoxels(mesh, 0),
+          canCut(mesh, Vec3i::Zero()), boundaryDepth(mesh, 0), boundaryManhattan(mesh, 0),
+          firstCutScore(mesh, 0), dual(mesh, -1), dualVoxels(mesh, 0),
           dualNeighbours(mesh, 0), dualParents(mesh, Vec3i::Zero()), dualChildren(mesh, Vec3i::Zero()),
           dualNode(mesh, Eigen::Vector3d::Zero()), dualNodeCorner(mesh, Vec3i::Constant(-1)),
           dualTarget(mesh, Vec3i::Constant(-1)), isNode(mesh, 0), primaryCorner(mesh, -1)
@@ -73,6 +74,8 @@ struct CutterVoxelFields
             .addField("canCut", canCut)
             .addField("boundaryDistance", boundaryDistance)
             .addField("boundaryDepth", boundaryDepth)
+            .addField("boundaryManhattan", boundaryManhattan)
+            .addField("firstCutScore", firstCutScore)
             .addField("dual", dual)
             .addField("dualVoxels", dualVoxels)
             .addField("dualNeighbours", dualNeighbours)
@@ -90,7 +93,8 @@ struct CutterVoxelFields
     VoxelField<std::int32_t> cutFaces;
     VoxelField<Vec3i> visibility, canCut;
     BoundaryDistances boundaryDistance;
-    VoxelField<std::int32_t> boundaryDepth;
+    VoxelField<std::int32_t> boundaryDepth, boundaryManhattan;
+    VoxelField<double> firstCutScore;
     VoxelField<std::int32_t> dual, dualVoxels, dualNeighbours;
     VoxelField<Vec3i> dualParents, dualChildren;
     VoxelField<Eigen::Vector3d> dualNode;
@@ -102,8 +106,14 @@ struct CutterVoxelFields
 void fillBoundaryFields(const VoxelMesh& mesh, CutterVoxelFields& fields)
 {
     fields.boundaryDistance = boundaryDistances(mesh);
+    fields.boundaryManhattan = manhattanBoundaryDistances(mesh);
     for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
-        fields.boundaryDepth(mesh.position(v)) = boundaryDepth(fields.boundaryDistance(mesh.position(v)));
+    {
+        const Index3& ijk = mesh.position(v);
+        fields.boundaryDepth(ijk) = boundaryDepth(fields.boundaryDistance(ijk));
+        fields.firstCutScore(ijk) = static_cast<double>(
+            firstCutScore(fields.boundaryDistance(ijk), fields.boundaryManhattan(ijk)));
+    }
 }
 
 void fillVoxelFlags(const VoxelMeshCutter& cutter, VoxelId v, CutterVoxelFields& fields)

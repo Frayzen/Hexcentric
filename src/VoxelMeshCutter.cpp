@@ -278,6 +278,7 @@ void VoxelMeshCutter::cutValid(const std::vector<PlannedCut> &cuts) {
   DualStructure savedDual = dual_;
   PrimaryStructure savedPrimary = std::move(primary_);
   const std::string savedError = primaryRegionError_;
+  const std::size_t primaryCountBefore = savedPrimary.regions.size();
   primary_ = noPrimaryRegions();
 
   try {
@@ -286,6 +287,9 @@ void VoxelMeshCutter::cutValid(const std::vector<PlannedCut> &cuts) {
     const std::string why = dualStructureError();
     if (!why.empty())
       throw InvalidCutError("invalid dual structure after the cut(s): " + why);
+    if (primary_.regions.size() <= primaryCountBefore)
+      throw InvalidCutError("the cut(s) add no primary region (" +
+                            std::to_string(primary_.regions.size()) + " before and after)");
   } catch (...) {
     for (MeshRegion *leaf : leaves)
       leaf->clearChildren();

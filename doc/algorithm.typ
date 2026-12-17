@@ -72,13 +72,19 @@ primary region. The meaning of each exported field is in `main.typ`.]
   (one sweep per direction).
 + *Depth*: on each axis, $min(d_-, d_+) + 1$; the depth is the sum over the 3
   axes. A deep voxel is central along every axis.
++ *Manhattan distance*: the L1 distance to the nearest empty cell or the grid's
+  edge (1 next to the boundary), by a breadth-first search from the boundary
+  voxels. Unlike the depth, it sees boundaries off the axes, such as a missing
+  corner next to the voxel.
++ *Score*: depth × Manhattan distance.
 + *Octant check*: three planes cutting just after voxel (i, j, k) split the grid
   into 8 octants. With a 3D prefix sum of filled cells, each octant's voxel
   count is known in constant time. Only voxels leaving *every* octant
   non-empty qualify: otherwise the first cut could not close a box (e.g. a
   mesh with a missing corner, cut at that corner).
-+ The first-cut voxel is the deepest qualifying voxel (ties: first in grid
-  order, i, then j, then k); if none qualifies, the deepest voxel overall.
++ The first-cut voxel is the qualifying voxel with the highest score (ties:
+  first in grid order, i, then j, then k); if none qualifies, the best voxel
+  overall.
 + Cut along X, Y and Z through it, as one validated transaction (@valid): the
   3 cuts are kept together only if they give a valid dual structure.
 
@@ -119,19 +125,22 @@ passed: a failed cut leaves the cutter as it was.
 == Valid dual structure <valid>
 #code("VoxelMeshCutter::cutValid, dualStructureError")
 
-The dual structure is *valid* when the primary regions can be built, there is
-at least one, and every voxel is claimed by a box (@primary): every dual region
-is a corner of some box, and no piece of a split dual region is left out.
+The dual structure is *valid* when the primary regions can be built and there
+is at least one (@primary). Voxels claimed by no box are flooded into the boxes
+around them.
 
 `cutValid` applies one or more cuts as a transaction. After the last one it
-checks validity; if a cut fails or the result is not valid, *every* cut of the
-call is undone (dual regions, links, visibility, cut surfaces and primary
-regions are exactly as before) and the error is thrown (`InvalidCutError` for
-an invalid result). The first cut needs its 3 cuts in one call: one cut alone
+checks validity, and that there are more primary regions than before the call:
+a cut that adds no box is rejected. If a cut fails or the result is rejected,
+*every* cut of the call is undone (dual regions, links, visibility, cut surfaces
+and primary regions are exactly as before) and the error is thrown
+(`InvalidCutError` for a rejected result). The first cut needs its 3 cuts in one call: one cut alone
 closes no box. Automatic cuts are validated one at a time.
 
-Typical rejection: a cut near a missing corner of the mesh (B6), whose new dual
-regions would need a box corner in the empty part.
+Typical rejection: a cut beside a missing corner of the mesh (B6). The cut
+plane only reaches the 3 dual regions that have material there, and the box
+they would form needs its 8th corner in the empty part; without the check, the
+3 new pieces would belong to no box and be flooded into the existing one.
 
 `cut` itself does not check validity (it is the building block; tests use it
 to build intermediate states).

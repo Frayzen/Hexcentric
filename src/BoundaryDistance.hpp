@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <queue>
 #include <vector>
 
 /// Per voxel and direction: how many filled voxels follow it in a straight
@@ -70,6 +71,45 @@ inline std::int32_t boundaryDepth(const std::array<std::int32_t, 6>& d)
     return std::min(d[0], d[1]) + std::min(d[2], d[3]) + std::min(d[4], d[5]) + 3;
 }
 
+/// Per voxel: the Manhattan distance to the nearest empty cell or the
+/// grid's edge, 1 for a voxel with a missing face neighbour. Empty cells get 0.
+/// A shortest staircase path to the nearest empty cell only crosses filled
+/// cells, so a breadth-first search through face neighbours is exact.
+inline VoxelField<std::int32_t> manhattanBoundaryDistances(const VoxelMesh& mesh)
+{
+    VoxelField<std::int32_t> distance(mesh, 0);
+    std::queue<VoxelId> pending;
+    for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+        if (mesh.neighbours(v).size() < 6)
+        {
+            distance(mesh.position(v)) = 1;
+            pending.push(v);
+        }
+    while (!pending.empty())
+    {
+        const VoxelId v = pending.front();
+        pending.pop();
+        const std::int32_t next = distance(mesh.position(v)) + 1;
+        mesh.forEachNeighbour(v, [&](VoxelId n) {
+            std::int32_t& d = distance(mesh.position(n));
+            if (d == 0)
+            {
+                d = next;
+                pending.push(n);
+            }
+        });
+    }
+    return distance;
+}
+
+/// How good a voxel is as the first-cut center: its boundaryDepth() times
+/// its manhattanBoundaryDistances() value.
+inline std::int64_t firstCutScore(const std::array<std::int32_t, 6>& axisDistances,
+                                  std::int32_t manhattanDistance)
+{
+    return static_cast<std::int64_t>(boundaryDepth(axisDistances)) * manhattanDistance;
+}
+
 /// Counts filled voxels in boxes of the grid in constant time (3D prefix
 /// sums).
 class FilledCounter
@@ -130,18 +170,19 @@ private:
     std::vector<std::int64_t> sum_;
 };
 
-/// The voxel with the largest boundaryDepth() among those whose three cut
+/// The voxel with the largest firstCutScore() among those whose three cut
 /// planes leave filled voxels in all 8 octants (FilledCounter::
 /// fillsEveryOctant), so that the first cut along X, Y and Z can close a box
-/// of 8 dual regions. If no voxel qualifies, the deepest voxel overall. Ties
+/// of 8 dual regions. If no voxel qualifies, the best voxel overall. Ties
 /// go to the first voxel in grid order, i outermost, then j, then k.
 /// EMPTY_VOXEL for an empty mesh.
 inline VoxelId deepestVoxel(const VoxelMesh& mesh)
 {
     const BoundaryDistances dist = boundaryDistances(mesh);
+    const VoxelField<std::int32_t> manhattan = manhattanBoundaryDistances(mesh);
     const FilledCounter filled(mesh);
     VoxelId best = EMPTY_VOXEL, fallback = EMPTY_VOXEL;
-    std::int32_t bestDepth = -1, fallbackDepth = -1;
+    std::int64_t bestScore = -1, fallbackScore = -1;
     for (VoxelMesh::Index i = 0; i < mesh.nx(); ++i)
         for (VoxelMesh::Index j = 0; j < mesh.ny(); ++j)
             for (VoxelMesh::Index k = 0; k < mesh.nz(); ++k)
@@ -149,15 +190,15 @@ inline VoxelId deepestVoxel(const VoxelMesh& mesh)
                 const VoxelId v = mesh.id(i, j, k);
                 if (v == EMPTY_VOXEL)
                     continue;
-                const std::int32_t depth = boundaryDepth(dist(i, j, k));
-                if (depth > fallbackDepth)
+                const std::int64_t score = firstCutScore(dist(i, j, k), manhattan(i, j, k));
+                if (score > fallbackScore)
                 {
-                    fallbackDepth = depth;
+                    fallbackScore = score;
                     fallback = v;
                 }
-                if (depth > bestDepth && filled.fillsEveryOctant(VoxelMesh::Index3(i, j, k)))
+                if (score > bestScore && filled.fillsEveryOctant(VoxelMesh::Index3(i, j, k)))
                 {
-                    bestDepth = depth;
+                    bestScore = score;
                     best = v;
                 }
             }

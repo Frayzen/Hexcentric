@@ -384,7 +384,7 @@ TEST(ValidCuts, FirstCutNeedsAllThreeAxes)
     EXPECT_EQ(cutter.unclaimedVoxelCount(), 0u);
 }
 
-TEST(ValidCuts, CutLeavingACornerOfNoBoxIsFlooded)
+TEST(ValidCuts, CutAddingNoBoxIsRejected)
 {
     const VoxelMesh mesh = boxWithoutCorner();
     VoxelMeshCutter cutter(mesh);
@@ -393,21 +393,35 @@ TEST(ValidCuts, CutLeavingACornerOfNoBoxIsFlooded)
     const VoxelId v = mesh.id(1, 2, 2);
     cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
     ASSERT_EQ(cutter.primaryRegions().size(), 1u);
-    EXPECT_EQ(cutter.unclaimedVoxelCount(), 0u);
 
     // An X cut at x = 4: the slab beyond it has no voxel where y, z >= 3, so
-    // its 3 dual regions can close no box. Their voxels are claimed by no box
-    // but flooded into the neighbouring one: the cut is still valid.
+    // its 3 dual regions can close no box. The cut is undone.
     const auto dualsBefore = cutter.dualRegions();
-    EXPECT_NO_THROW(cutter.cutValid(mesh.id(4, 0, 0), Axis::X));
+    EXPECT_THROW(cutter.cutValid(mesh.id(4, 0, 0), Axis::X), InvalidCutError);
 
-    EXPECT_EQ(cutter.cutCount(), 4);
-    EXPECT_GT(cutter.dualRegions().size(), dualsBefore.size());
-    EXPECT_FALSE(cutter.isLinked(mesh.id(4, 0, 0), Axis::X, +1));
+    EXPECT_EQ(cutter.cutCount(), 3);
+    EXPECT_EQ(cutter.dualRegions(), dualsBefore);
+    EXPECT_TRUE(cutter.isLinked(mesh.id(4, 0, 0), Axis::X, +1));
+    EXPECT_EQ(cutter.primaryRegions().size(), 1u);
+    EXPECT_EQ(cutter.unclaimedVoxelCount(), 0u);
+    EXPECT_TRUE(test::dualInvariants(cutter));
+    EXPECT_TRUE(primaryInvariants(cutter));
+}
+
+TEST(PrimaryRegions, CornerOfNoBoxIsFlooded)
+{
+    const VoxelMesh mesh = boxWithoutCorner();
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(1, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+
+    // The same X cut without validation: its 3 dual regions are claimed by
+    // no box but flooded into the neighbouring one.
+    cutter.cut(mesh.id(4, 0, 0), Axis::X);
+
     EXPECT_GT(cutter.unclaimedVoxelCount(), 0u);
     ASSERT_EQ(cutter.primaryRegions().size(), 1u);
     EXPECT_TRUE(cutter.dualStructureError().empty());
-    // Every voxel, unclaimed ones included, ends up in the primary region.
     const auto field = cutter.primaryRegionField();
     for (VoxelId id = 0; id < mesh.voxelCount(); ++id)
         EXPECT_EQ(field(mesh.position(id)), 0) << "voxel " << id;

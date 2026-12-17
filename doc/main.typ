@@ -100,7 +100,9 @@ index).
   ([`visibility`], [3], [Per axis: `1` if the voxel is visible along it. A cut normal to an axis makes its cut surface, and every voxel in line with it along that axis up to an empty cell, visible.]),
   ([`canCut`], [3], [Per axis: `1` if a cut normal to it is allowed here: the voxel has a still-linked neighbour one step along +axis, and is visible along both other axes.]),
   ([`boundaryDistance`], [6], [Filled voxels between this voxel and the boundary, per direction, in the order of @sides.]),
-  ([`boundaryDepth`], [1], [Depth used for the first cut (@depth).]),
+  ([`boundaryDepth`], [1], [Depth along the axes (@depth).]),
+  ([`boundaryManhattan`], [1], [Manhattan distance to the nearest boundary (@depth).]),
+  ([`firstCutScore`], [1], [`boundaryDepth × boundaryManhattan`, maximized by the first cut (@depth).]),
   ([`dual`], [1], [Index of the voxel's dual region.]),
   ([`dualVoxels`], [1], [Voxel count of that dual region.]),
   ([`dualNeighbours`], [1], [Dual regions sharing a face with it.]),
@@ -118,9 +120,11 @@ index).
 
 On each axis, the distance to the nearest boundary is
 `min(d−, d+) + 1`, where `d−` and `d+` are the two `boundaryDistance` values on
-that axis. `boundaryDepth` is the sum over the 3 axes.
+that axis. `boundaryDepth` is the sum over the 3 axes. `boundaryManhattan` is
+the Manhattan distance to the nearest empty cell or the grid's edge (1 next to
+the boundary), and `firstCutScore` is `boundaryDepth × boundaryManhattan`.
 
-The first cut goes along X, Y and Z through the deepest voxel whose three cut
+The first cut goes along X, Y and Z through the best-scoring voxel whose three cut
 planes leave filled voxels in all 8 octants around it, so that the cut can close
 a box of 8 dual regions (a mesh with a missing corner would otherwise be cut at
 that corner and give no primary region). If no voxel qualifies, the deepest

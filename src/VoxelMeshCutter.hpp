@@ -127,8 +127,9 @@ public:
   /// stays connected around the cut. Does not check the dual structure.
   void cut(VoxelId seed, Axis axis);
 
-  /// Applies `cuts` as one transaction: if a cut fails or the result is not
-  /// a valid dual structure, every cut is undone and the error rethrown.
+  /// Applies `cuts` as one transaction: if a cut fails, the result is not a
+  /// valid dual structure, or it has no more primary regions than before,
+  /// every cut is undone and the error rethrown.
   void cutValid(const std::vector<PlannedCut> &cuts);
   void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
 

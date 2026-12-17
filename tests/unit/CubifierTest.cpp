@@ -264,7 +264,7 @@ TEST(CutFinder, AxesFollowReach)
     std::vector<Cubifier> cubifiers;
     cubifiers.emplace_back(cutter, 0);
 
-    const CutCandidate next = findCutCandidate(cutter, cubifiers, 0.05, AxisRule::Reach);
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, 0.05, AxisRule::MaxReach);
     ASSERT_GE(next.hex, 0);
     // Each walk stops at a cut face or the box's side.
     const Index3 p = mesh.position(next.worst);
@@ -276,11 +276,11 @@ TEST(CutFinder, AxesFollowReach)
         const int plusEnd = p[a] > cut[a] ? static_cast<int>(mesh.dims()[a]) - 1 : static_cast<int>(cut[a]);
         EXPECT_EQ(next.steps[sideIndex(axis, -1)], p[a] - minusEnd) << axisName(axis);
         EXPECT_EQ(next.steps[sideIndex(axis, +1)], plusEnd - p[a]) << axisName(axis);
-        EXPECT_EQ(next.reach[a], std::max(next.steps[2 * a], next.steps[2 * a + 1]));
+        EXPECT_EQ(next.maxReach[a], std::max(next.steps[2 * a], next.steps[2 * a + 1]));
     }
     ASSERT_FALSE(next.axes.empty());
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
-        EXPECT_GE(next.reach[static_cast<int>(next.axes[i])], next.reach[static_cast<int>(next.axes[i + 1])]);
+        EXPECT_GE(next.maxReach[static_cast<int>(next.axes[i])], next.maxReach[static_cast<int>(next.axes[i + 1])]);
     for (const Axis a : next.axes)
         EXPECT_TRUE(cutter.canCut(next.seed, a));
 }
@@ -294,19 +294,19 @@ TEST(CutFinder, AxesFollowSpan)
     std::vector<Cubifier> cubifiers;
     cubifiers.emplace_back(cutter, 0);
 
-    const CutCandidate next = findCutCandidate(cutter, cubifiers); // Span
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, 0.05, AxisRule::SumReach);
     ASSERT_GE(next.hex, 0);
     for (int a = 0; a < 3; ++a)
     {
         {
             const int minus = next.steps[2 * a], plus = next.steps[2 * a + 1];
-            EXPECT_EQ(next.span[a], minus == 0 || plus == 0 ? 0 : minus + plus);
+            EXPECT_EQ(next.sumReach[a], minus == 0 || plus == 0 ? 0 : minus + plus);
         }
     }
     ASSERT_FALSE(next.axes.empty());
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
-        EXPECT_GE(next.span[static_cast<int>(next.axes[i])],
-                  next.span[static_cast<int>(next.axes[i + 1])]);
+        EXPECT_GE(next.sumReach[static_cast<int>(next.axes[i])],
+                  next.sumReach[static_cast<int>(next.axes[i + 1])]);
 }
 
 TEST(CutFinder, AxesFollowDistortion)
