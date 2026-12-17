@@ -11,7 +11,7 @@ enum class AxisRule
     ClusterThinnest,      ///< smallest side of the cluster's bounding box first
     CenterDistance,       ///< largest |worstUvw - 0.5| first
     Distortion,           ///< smallest stretch (most squeezed) first
-    ParametricSeparation, ///< largest |nodeUvw - worstUvw| first
+    ParametricSeparation, ///< largest |nodeUvw - clusterUvw| first
 };
 
 /// Where the next cut should go, from the cut heuristic of every primary
@@ -40,6 +40,9 @@ struct CutCandidate
     /// (u, v, w) of the center of `worst`'s hexahedron, and of the node.
     VoxelMesh::Vec3 worstUvw = VoxelMesh::Vec3::Zero();
     VoxelMesh::Vec3 nodeUvw = VoxelMesh::Vec3::Zero();
+    /// Parametric barycenter of the cluster: mean (u, v, w) of the centers of
+    /// its hexahedra in `worst`'s Cubifier (the others map to other cubes).
+    VoxelMesh::Vec3 clusterUvw = VoxelMesh::Vec3::Zero();
     /// Per axis: mean over the cluster of the length of the column of
     /// d(u, v, w) / dx (Cubifier::mapJacobian).
     VoxelMesh::Vec3 stretch = VoxelMesh::Vec3::Zero();
@@ -52,4 +55,4 @@ struct CutCandidate
 /// heuristic. Throws std::invalid_argument if `quantile` is not in [0, 1].
 /// The cubifiers must come from `cutter`'s current primary regions.
 CutCandidate findCutCandidate(const VoxelMeshCutter& cutter, const std::vector<Cubifier>& cubifiers,
-                              double quantile = 0.05, AxisRule rule = AxisRule::ClusterThinnest);
+                              double quantile = 0.05, AxisRule rule = AxisRule::ParametricSeparation);

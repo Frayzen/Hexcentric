@@ -117,7 +117,7 @@ public:
         std::array<RegionSet, 3> parents, children;
         Index3 target;
         /// The grid corner closest to `target` touching every piece the
-        /// region can be split into.
+        /// region can be split into, on the middle planes of the split axes.
         Index3 node;
     };
 

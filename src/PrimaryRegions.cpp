@@ -482,33 +482,58 @@ bool touchesEveryPiece(const VoxelMesh& mesh, const PerVoxel<MeshRegion*>& dualO
     return true;
 }
 
-/// The corner of the region's voxels closest to the target among those
-/// touching every piece, or else the closest corner.
+/// Whether `corner` lies on the middle plane of the bounding box on every split axis.
+bool onMiddlePlanes(const Index3& corner, const DualInfo& info, unsigned splitAxes)
+{
+    for (int axis = 0; axis < 3; ++axis)
+        if ((splitAxes & (1u << axis)) && corner[axis] != info.middle[axis])
+            return false;
+    return true;
+}
+
+/// The corner of the region's voxels closest to the target, by preference:
+/// on the middle planes of the split axes and touching every piece (so the
+/// region is split through the middle of its bounding box), else touching
+/// every piece, else any.
 Index3 closestNode(const VoxelMesh& mesh, const PerVoxel<MeshRegion*>& dualOf, const MeshRegion& dual,
                    const DualInfo& info)
 {
     const unsigned axes = splitAxes(info);
-    Index bestDistance = std::numeric_limits<Index>::max(), closestDistance = bestDistance;
-    Index3 best = info.target, closest = info.target;
-    bool found = false;
+    enum Preference
+    {
+        OnMiddlePlanes = 0,
+        TouchesEveryPiece = 1,
+        AnyCorner = 2,
+    };
+    std::array<Index, 3> bestDistance;
+    bestDistance.fill(std::numeric_limits<Index>::max());
+    std::array<Index3, 3> best{info.target, info.target, info.target};
+
     for (const VoxelId v : dual.voxels())
         for (int c = 0; c < 8; ++c)
         {
             const Index3 corner = mesh.position(v) + VoxelMesh::cubeCornerOffset(c);
             const Index distance = (corner - info.target).square().sum();
-            if (distance < closestDistance)
-            {
-                closestDistance = distance;
-                closest = corner;
-            }
-            if (distance < bestDistance && touchesEveryPiece(mesh, dualOf, dual, corner, axes))
-            {
-                bestDistance = distance;
-                best = corner;
-                found = true;
-            }
+            auto consider = [&](Preference preference) {
+                if (distance < bestDistance[preference])
+                {
+                    bestDistance[preference] = distance;
+                    best[preference] = corner;
+                }
+            };
+            consider(AnyCorner);
+            if (distance < bestDistance[TouchesEveryPiece] || distance < bestDistance[OnMiddlePlanes])
+                if (touchesEveryPiece(mesh, dualOf, dual, corner, axes))
+                {
+                    consider(TouchesEveryPiece);
+                    if (onMiddlePlanes(corner, info, axes))
+                        consider(OnMiddlePlanes);
+                }
         }
-    return found ? best : closest;
+    for (const Preference preference : {OnMiddlePlanes, TouchesEveryPiece})
+        if (bestDistance[preference] != std::numeric_limits<Index>::max())
+            return best[preference];
+    return best[AnyCorner];
 }
 
 // --- Coordinates -------------------------------------------------------------------

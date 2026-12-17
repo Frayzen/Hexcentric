@@ -132,7 +132,10 @@ then k).
 Per axis: the middle of the dual region's bounding box if it has both a parent
 and a child (or neither), its low side if it has only a child, its high side
 if it has only a parent. The node is the grid corner closest to the target that
-touches the region on both sides of every axis where it may be split.
+touches the region on both sides of every axis where it may be split, and lies
+on the middle plane of the bounding box on those axes, so the region is split
+through its middle (if no corner qualifies, the middle-plane condition is
+dropped).
 
 = Cuts: `_cuts.vtu`
 
@@ -227,9 +230,10 @@ hexahedra in world space. Both have the same fields.
 
 == Cut heuristic <heuristic>
 
-$ h = (1 + "minNormalizedDistortion" + "scaledJacobian") / (2 s) $
+$ h = N_"mesh" / N_"region" dot ("scaledJacobian" + "minNormalizedDistortion") / s $
 
-where $s$ is the minimum, over the hexahedron's 8 nodes, of
+where $N_"mesh"$ is the number of voxels of the mesh, $N_"region"$ the number of
+voxels of the hexahedron's primary region, and $s$ is the minimum, over the hexahedron's 8 nodes, of
 
 $ 2^(1/n) (u v w (1 - u)(1 - v)(1 - w))^(1 / (6 n)) $
 
@@ -246,9 +250,11 @@ Where the next automatic cut would go, as points.
 + The cluster's voxel closest to its barycenter is the center voxel.
 + The seed is the voxel of the center voxel's dual region closest to the
   midpoint between the center voxel and that dual region's node.
-+ The cut goes through the seed, normal to the thinnest side of the cluster's
-  bounding box, among the axes `canCut` allows at the seed (the next one if
-  that cut fails or is invalid).
++ The cut goes through the seed, normal to the axis along which the cluster's
+  parametric barycenter (mean (u, v, w) of its hexahedra in the center voxel's
+  primary region) is furthest from the cube corner of the center voxel's dual
+  region, among the axes `canCut` allows at the seed (the next one if that cut
+  fails or is invalid).
 
 #fields(
   ([`role`], [1], [What the point is, see below.]),

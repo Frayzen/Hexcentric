@@ -121,6 +121,20 @@ Vec3 nodeUvwIn(const Cubifier& cubifier, const MeshRegion* dual, const VoxelMesh
     return it != corners.end() ? cubifier.parametric()[static_cast<std::size_t>(it - corners.begin())] : fallback;
 }
 
+Vec3 parametricBarycenter(const std::vector<VoxelId>& cluster, const PerVoxel<HexOfVoxel>& hexOf,
+                          const std::vector<Cubifier>& cubifiers, std::size_t cubifier)
+{
+    Vec3 sum = Vec3::Zero();
+    int count = 0;
+    for (const VoxelId v : cluster)
+        if (hexOf[v].cubifier == cubifier)
+        {
+            sum += hexCenterUvw(cubifiers[cubifier], hexOf[v].hex);
+            ++count;
+        }
+    return sum / static_cast<double>(count);
+}
+
 Vec3 meanStretch(const std::vector<VoxelId>& cluster, const PerVoxel<HexOfVoxel>& hexOf,
                  const std::vector<Cubifier>& cubifiers)
 {
@@ -137,7 +151,7 @@ std::vector<Axis> rankAxes(const VoxelMeshCutter& cutter, const CutCandidate& ca
         if (cutter.canCut(candidate.seed, axis))
             axes.push_back(axis);
 
-    const Vec3 separation = (candidate.nodeUvw - candidate.worstUvw).cwiseAbs();
+    const Vec3 separation = (candidate.nodeUvw - candidate.clusterUvw).cwiseAbs();
     const Vec3 offCenter = (candidate.worstUvw.array() - 0.5).abs().matrix();
     std::stable_sort(axes.begin(), axes.end(), [&](Axis first, Axis second) {
         const int a = axisIndex(first), b = axisIndex(second);
@@ -190,6 +204,8 @@ CutCandidate findCutCandidate(const VoxelMeshCutter& cutter, const std::vector<C
     const Cubifier& cubifier = cubifiers[candidate.cubifier];
     candidate.worstUvw = hexCenterUvw(cubifier, candidate.hex);
     candidate.nodeUvw = nodeUvwIn(cubifier, candidate.dual, candidate.node, candidate.worstUvw);
+    candidate.clusterUvw =
+        parametricBarycenter(candidate.cluster, heuristics.hexOf, cubifiers, candidate.cubifier);
     candidate.stretch = meanStretch(candidate.cluster, heuristics.hexOf, cubifiers);
     candidate.axes = rankAxes(cutter, candidate, rule);
     return candidate;

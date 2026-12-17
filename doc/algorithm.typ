@@ -163,10 +163,12 @@ For each dual region:
   boundary where the region is on it.
 + *Node*: the grid corner of the region's voxels closest to the target, among
   the corners that touch the region on both sides of every axis where it has
-  both a parent and a child, in every combination of those sides. The region
-  may be split through its node along those axes (see Voxels below), and the node
-  must touch every piece. If no corner qualifies, the closest corner is used
-  (and the node check below reports it).
+  both a parent and a child, in every combination of those sides, and that
+  lie on the middle plane of the bounding box on those axes. The region is
+  split through its node along those axes (see Voxels below), so it is split
+  through the middle of its bounding box, and the node touches every piece.
+  Fallbacks: without the middle-plane condition, then the closest corner (the
+  node check below reports it).
 
 == Boxes
 
@@ -290,9 +292,11 @@ Per hexahedron:
 
 == Cut heuristic
 
-$ h = (1 + min "normalizedDistortion" + "scaledJacobian") / (2 s) $
+$ h = N_"mesh" / N_"region" dot ("scaledJacobian" + min "normalizedDistortion") / s $
 
-with $s$ the minimum over the hexahedron's 8 nodes of
+with $N_"mesh"$ and $N_"region"$ the voxel counts of the mesh and of the
+primary region (smaller regions get larger values, so larger regions are cut
+first), and $s$ the minimum over the hexahedron's 8 nodes of
 $2^(1/n) (u v w (1 - u)(1 - v)(1 - w))^(1 / (6 n))$, $n = 10$. $s$ is 1 at the
 cube's center and 0 on its sides ($h = +infinity$ there). Lower is a better
 place to cut.
@@ -315,7 +319,7 @@ place to cut.
   length of that column over the cluster (lengths are averaged, not matrices,
   so opposite orientations cannot cancel).
 + *Axes*: those allowed at the seed (`canCut`), ordered by an `AxisRule`:
-  - `ClusterThinnest` (default): by increasing size of the cluster's bounding
+  - `ClusterThinnest`: by increasing size of the cluster's bounding
     box (in voxels), so the cut plane contains the cluster's two longest
     directions: a band of bad hexahedra lies in the cut plane.
   - `CenterDistance`: by decreasing $|"center"_(u v w) - 0.5|$, the
@@ -326,10 +330,13 @@ place to cut.
     most squeezed (much world space mapped to little parametric space) first.
     A cut normal to it adds a box boundary across it, so each side maps to a
     whole cube again.
-  - `ParametricSeparation`: by decreasing
-  $|"node"_(u v w) - "center"_(u v w)|$, the center's $(u, v, w)$ being the
-  mean of its hexahedron's nodes and the node's its cube corner: the axis best
-  separating them along the box structure.
+  - `ParametricSeparation` (default): by decreasing
+  $|"node"_(u v w) - "cluster"_(u v w)|$. The cluster's $(u, v, w)$ is its
+  parametric barycenter: the mean of the centers of its hexahedra (each the
+  mean of its nodes) in the center voxel's primary region; hexahedra of other
+  primary regions are left out, as they map to other cubes. The node's
+  $(u, v, w)$ is the corner of that cube given to the center voxel's dual
+  region. The first axis is the one separating them most.
 
   The seed is chosen before the axes, so an axis not allowed at the seed (no
   linked neighbour one step along it) is skipped even if it ranks first.

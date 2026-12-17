@@ -232,18 +232,19 @@ TEST(CutFinder, AxesFollowParametricSeparation)
     std::vector<Cubifier> cubifiers;
     cubifiers.emplace_back(cutter, 0);
 
-    const CutCandidate next =
-        findCutCandidate(cutter, cubifiers, 0.05, AxisRule::ParametricSeparation);
+    const CutCandidate next = findCutCandidate(cutter, cubifiers); // ParametricSeparation
     ASSERT_GE(next.hex, 0);
-    // The node is a cube corner, and the worst hexahedron's center is inside.
+    // The node is a cube corner; the worst hexahedron and the cluster are inside.
     for (int a = 0; a < 3; ++a)
     {
         EXPECT_TRUE(next.nodeUvw[a] == 0.0 || next.nodeUvw[a] == 1.0);
         EXPECT_GT(next.worstUvw[a], 0.0);
         EXPECT_LT(next.worstUvw[a], 1.0);
+        EXPECT_GT(next.clusterUvw[a], 0.0);
+        EXPECT_LT(next.clusterUvw[a], 1.0);
     }
-    // Axes by decreasing parametric separation.
-    const Eigen::Vector3d delta = (next.nodeUvw - next.worstUvw).cwiseAbs();
+    // Axes by decreasing separation between the cluster and the node.
+    const Eigen::Vector3d delta = (next.nodeUvw - next.clusterUvw).cwiseAbs();
     ASSERT_FALSE(next.axes.empty());
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
         EXPECT_GE(delta[static_cast<int>(next.axes[i])], delta[static_cast<int>(next.axes[i + 1])]);
@@ -304,7 +305,7 @@ TEST(CutFinder, AxesFollowClusterThinnestSide)
     std::vector<Cubifier> cubifiers;
     cubifiers.emplace_back(cutter, 0);
 
-    const CutCandidate next = findCutCandidate(cutter, cubifiers); // ClusterThinnest
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, 0.05, AxisRule::ClusterThinnest);
     ASSERT_GE(next.hex, 0);
     // The bounding box holds the cluster.
     Index3 lo = Index3::Constant(100), hi = Index3::Constant(-1);

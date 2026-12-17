@@ -106,7 +106,8 @@ void printCandidate(int cut, const VoxelMesh &mesh,
             << "), center voxel " << formatCell(mesh.position(candidate.worst))
             << ", node " << formatCell(candidate.node) << ", seed "
             << formatCell(mesh.position(candidate.seed)) << ", uvw "
-            << candidate.worstUvw.transpose() << " -> node uvw "
+            << candidate.worstUvw.transpose() << ", cluster uvw "
+            << candidate.clusterUvw.transpose() << " -> node uvw "
             << candidate.nodeUvw.transpose() << ", cluster bbox "
             << candidate.clusterSize.transpose() << ", stretch "
             << candidate.stretch.transpose();
