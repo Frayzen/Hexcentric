@@ -44,43 +44,37 @@ Arguments parseArguments(int argc, char **argv) {
 }
 
 std::string formatCell(const VoxelMesh::Index3 &ijk) {
-  return "(" + std::to_string(ijk.x()) + ", " + std::to_string(ijk.y()) +
-         ", " + std::to_string(ijk.z()) + ")";
+  return "(" + std::to_string(ijk.x()) + ", " + std::to_string(ijk.y()) + ", " +
+         std::to_string(ijk.z()) + ")";
 }
 
 void printSummary(VoxelMeshCutter &cutter) {
   if (!cutter.primaryRegionError().empty())
-    std::cerr << "Primary regions failed: " << cutter.primaryRegionError()
-              << "\n";
-  std::cout << cutter.cutCount() << " cuts, " << cutter.dualRegions().size()
-            << " dual regions, " << cutter.primaryRegions().size()
-            << " primary regions, " << cutter.primaryEdges().size()
-            << " edges\n";
+    std::cerr << "Primary regions failed: " << cutter.primaryRegionError() << "\n";
+  std::cout << cutter.cutCount() << " cuts, " << cutter.dualRegions().size() << " dual regions, "
+            << cutter.primaryRegions().size() << " primary regions, "
+            << cutter.primaryEdges().size() << " edges\n";
 }
 
 void printQuality(std::size_t primary, const Cubifier &cubifier) {
   const auto &scaled = cubifier.scaledJacobians();
-  const double minScaled =
-      scaled.empty() ? 1.0 : *std::min_element(scaled.begin(), scaled.end());
-  std::cout << "Primary region " << primary << ": " << cubifier.nodeCount()
-            << " nodes, " << cubifier.invertedCount()
-            << " inverted hexahedra, min scaled Jacobian " << minScaled << ", "
-            << cubifier.conflicts() << " constraint conflicts\n";
+  const double minScaled = scaled.empty() ? 1.0 : *std::min_element(scaled.begin(), scaled.end());
+  std::cout << "Primary region " << primary << ": " << cubifier.nodeCount() << " nodes, "
+            << cubifier.invertedCount() << " inverted hexahedra, min scaled Jacobian " << minScaled
+            << ", " << cubifier.conflicts() << " constraint conflicts\n";
 }
 
 /// The parametrization of every primary region; failed regions are reported
 /// and left out.
 std::vector<Cubifier> cubify(const VoxelMeshCutter &cutter, bool verbose) {
   std::vector<Cubifier> cubifiers;
-  for (std::size_t primary = 0; primary < cutter.primaryRegions().size();
-       ++primary) {
+  for (std::size_t primary = 0; primary < cutter.primaryRegions().size(); ++primary) {
     try {
       cubifiers.emplace_back(cutter, primary);
       if (verbose)
         printQuality(primary, cubifiers.back());
     } catch (const std::exception &e) {
-      std::cerr << "Cubifier failed on primary region " << primary << ": "
-                << e.what() << "\n";
+      std::cerr << "Cubifier failed on primary region " << primary << ": " << e.what() << "\n";
     }
   }
   return cubifiers;
@@ -89,8 +83,7 @@ std::vector<Cubifier> cubify(const VoxelMeshCutter &cutter, bool verbose) {
 /// Along X, Y and Z through the deepest voxel, as one valid transaction.
 void makeFirstCut(VoxelMeshCutter &cutter) {
   const VoxelId center = deepestVoxel(cutter.mesh());
-  std::cout << "First cut through voxel "
-            << formatCell(cutter.mesh().position(center)) << "\n";
+  std::cout << "First cut through voxel " << formatCell(cutter.mesh().position(center)) << "\n";
   try {
     cutter.cutValid({{center, Axis::X}, {center, Axis::Y}, {center, Axis::Z}});
   } catch (const std::exception &e) {
@@ -99,31 +92,25 @@ void makeFirstCut(VoxelMeshCutter &cutter) {
   printSummary(cutter);
 }
 
-void printCandidate(int cut, const VoxelMesh &mesh,
-                    const CutCandidate &candidate) {
+void printCandidate(int cut, const VoxelMesh &mesh, const CutCandidate &candidate) {
   std::cout << "Cut " << cut << ": cluster of " << candidate.cluster.size()
-            << " voxels (heuristic <= " << candidate.threshold
-            << "), center voxel " << formatCell(mesh.position(candidate.worst))
-            << ", node " << formatCell(candidate.node) << ", seed "
-            << formatCell(mesh.position(candidate.seed)) << ", uvw "
+            << " voxels (heuristic <= " << candidate.threshold << "), center voxel "
+            << formatCell(mesh.position(candidate.worst)) << ", node " << formatCell(candidate.node)
+            << ", seed " << formatCell(mesh.position(candidate.seed)) << ", uvw "
             << candidate.worstUvw.transpose() << ", cluster uvw "
-            << candidate.clusterUvw.transpose() << " -> node uvw "
-            << candidate.nodeUvw.transpose() << ", cluster bbox "
-            << candidate.clusterSize.transpose() << ", stretch "
-            << candidate.stretch.transpose() << ", reach "
-            << candidate.reach.transpose() << ", span "
-            << candidate.span.transpose();
+            << candidate.clusterUvw.transpose() << " -> node uvw " << candidate.nodeUvw.transpose()
+            << ", cluster bbox " << candidate.clusterSize.transpose() << ", stretch "
+            << candidate.stretch.transpose() << ", reach " << candidate.maxReach.transpose()
+            << ", span " << candidate.sumReach.transpose();
 }
 
 /// Tries the candidate's axes in order, keeping the first valid cut.
-bool cutAlongFirstValidAxis(VoxelMeshCutter &cutter,
-                            const CutCandidate &candidate) {
+bool cutAlongFirstValidAxis(VoxelMeshCutter &cutter, const CutCandidate &candidate) {
   std::cout << "\n  axes to try:";
   for (const Axis axis : candidate.axes)
     std::cout << " " << axisName(axis);
   for (const Axis axis : allAxes)
-    if (std::find(candidate.axes.begin(), candidate.axes.end(), axis) ==
-        candidate.axes.end())
+    if (std::find(candidate.axes.begin(), candidate.axes.end(), axis) == candidate.axes.end())
       std::cout << " (" << axisName(axis) << " not allowed at the seed)";
   std::cout << "\n";
   for (const Axis axis : candidate.axes) {
@@ -141,8 +128,7 @@ bool cutAlongFirstValidAxis(VoxelMeshCutter &cutter,
 }
 
 /// Returns false when no cut could be made.
-bool makeAutomaticCut(int cut, VoxelMeshCutter &cutter,
-                      const std::vector<Cubifier> &cubifiers) {
+bool makeAutomaticCut(int cut, VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers) {
   const CutCandidate candidate = findCutCandidate(cutter, cubifiers);
   if (candidate.hex < 0) {
     std::cout << "Cut " << cut << ": no candidate, stopping\n";
@@ -157,8 +143,7 @@ void printWritten(const std::vector<std::string> &files) {
     std::cout << "Wrote " << file << "\n";
 }
 
-void writeOutputs(VoxelMeshCutter &cutter,
-                  const std::vector<Cubifier> &cubifiers,
+void writeOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
                   const std::string &prefix) {
   const CutCandidate next = findCutCandidate(cutter, cubifiers);
   if (next.hex >= 0)
@@ -178,9 +163,8 @@ int main(int argc, char **argv) {
   try {
     const Arguments args = parseArguments(argc, argv);
     const VoxelMesh mesh = loadTetMesh(args.meshPath, args.minVoxelsPerAxis);
-    std::cout << "Loaded '" << args.meshPath << "': " << mesh.nx() << " x "
-              << mesh.ny() << " x " << mesh.nz() << " grid, "
-              << mesh.voxelCount() << " voxels\n";
+    std::cout << "Loaded '" << args.meshPath << "': " << mesh.nx() << " x " << mesh.ny() << " x "
+              << mesh.nz() << " grid, " << mesh.voxelCount() << " voxels\n";
 
     VoxelMeshCutter cutter(mesh);
     makeFirstCut(cutter);
