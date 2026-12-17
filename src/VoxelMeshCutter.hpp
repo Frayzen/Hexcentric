@@ -16,23 +16,20 @@
 #include <vector>
 
 /// A cut that cannot be performed. The cutter is left unchanged.
-struct CutError : std::runtime_error
-{
-    using std::runtime_error::runtime_error;
+struct CutError : std::runtime_error {
+  using std::runtime_error::runtime_error;
 };
 
 /// A cut that would leave the dual structure invalid (see
 /// VoxelMeshCutter::dualStructureError). Thrown by cutValid() after undoing the cuts.
-struct InvalidCutError : CutError
-{
-    using CutError::CutError;
+struct InvalidCutError : CutError {
+  using CutError::CutError;
 };
 
 /// Primary regions that cannot be built from the dual regions. The previous
 /// primary regions, if any, are left unchanged.
-struct PrimaryRegionError : std::runtime_error
-{
-    using std::runtime_error::runtime_error;
+struct PrimaryRegionError : std::runtime_error {
+  using std::runtime_error::runtime_error;
 };
 
 /// Cuts a VoxelMesh into dual regions, and derives the primary regions from
@@ -45,220 +42,212 @@ struct PrimaryRegionError : std::runtime_error
 ///
 /// cut() and computePrimaryRegions() are all-or-nothing: if they throw,
 /// nothing has changed. The mesh must outlive the cutter and not be edited.
-class VoxelMeshCutter
-{
+class VoxelMeshCutter {
 public:
-    using Index3 = VoxelMesh::Index3;
-    using RegionSet = std::set<MeshRegion*>;
+  using Index3 = VoxelMesh::Index3;
+  using RegionSet = std::set<MeshRegion *>;
 
-    /// Side of a primary region (a box): sideIndex(axis, dir).
-    enum Face : std::int8_t
-    {
-        XMinus = 0,
-        XPlus = 1,
-        YMinus = 2,
-        YPlus = 3,
-        ZMinus = 4,
-        ZPlus = 5,
-    };
+  /// Side of a primary region (a box): sideIndex(axis, dir).
+  enum Face : std::int8_t {
+    XMinus = 0,
+    XPlus = 1,
+    YMinus = 2,
+    YPlus = 3,
+    ZMinus = 4,
+    ZPlus = 5,
+  };
 
-    /// Edge k of a box joins corner boxEdgeCorner(k) to the corner one step
-    /// along axis boxEdgeAxis(k) = k / 4 (corners as in PrimaryRegion::duals).
-    static constexpr int boxEdgeAxis(int k) { return k / 4; }
-    static constexpr int boxEdgeCorner(int k)
-    {
-        // The 4 corners with bit `axis` clear, in increasing order.
-        const int axis = k / 4, rank = k % 4;
-        const int lowBits = rank & ((1 << axis) - 1);
-        return lowBits | ((rank >> axis) << (axis + 1));
-    }
+  /// Edge k of a box joins corner boxEdgeCorner(k) to the corner one step
+  /// along axis boxEdgeAxis(k) = k / 4 (corners as in PrimaryRegion::duals).
+  static constexpr int boxEdgeAxis(int k) { return k / 4; }
+  static constexpr int boxEdgeCorner(int k) {
+    // The 4 corners with bit `axis` clear, in increasing order.
+    const int axis = k / 4, rank = k % 4;
+    const int lowBits = rank & ((1 << axis) - 1);
+    return lowBits | ((rank >> axis) << (axis + 1));
+  }
 
-    /// The edge of a box between the nodes of two dual regions, duals[1]
-    /// being a child of duals[0] along `axis`. Shared by every box having both.
-    struct PrimaryEdge
-    {
-        std::array<MeshRegion*, 2> duals{};
-        Axis axis = Axis::X;
-        /// Grid corners (VoxelMesh::cornerIndex) from one node to the other.
-        std::vector<VoxelMesh::Index> path;
-        /// Indices in primaryRegions() of the boxes sharing the edge.
-        std::vector<int> primaries;
-    };
+  /// The edge of a box between the nodes of two dual regions, duals[1]
+  /// being a child of duals[0] along `axis`. Shared by every box having both.
+  struct PrimaryEdge {
+    std::array<MeshRegion *, 2> duals{};
+    Axis axis = Axis::X;
+    /// Grid corners (VoxelMesh::cornerIndex) from one node to the other.
+    std::vector<VoxelMesh::Index> path;
+    /// Indices in primaryRegions() of the boxes sharing the edge.
+    std::vector<int> primaries;
+  };
 
-    /// A box of 8 dual regions around the meeting point of three cuts.
-    struct PrimaryRegion
-    {
-        std::unique_ptr<MeshRegion> region;
-        /// duals[dx + 2 dy + 4 dz]: d = 0 on the -axis side, 1 on the +axis side.
-        std::array<MeshRegion*, 8> duals{};
-        /// Indices in primaryEdges(); edges[k] joins corners boxEdgeCorner(k)
-        /// and boxEdgeCorner(k) + (1 << boxEdgeAxis(k)).
-        std::array<int, 12> edges{};
-        /// The box side of each quad of region->boundaries().
-        std::vector<Face> skinFaces;
-    };
+  /// A box of 8 dual regions around the meeting point of three cuts.
+  struct PrimaryRegion {
+    std::unique_ptr<MeshRegion> region;
+    /// duals[dx + 2 dy + 4 dz]: d = 0 on the -axis side, 1 on the +axis side.
+    std::array<MeshRegion *, 8> duals{};
+    /// Indices in primaryEdges(); edges[k] joins corners boxEdgeCorner(k)
+    /// and boxEdgeCorner(k) + (1 << boxEdgeAxis(k)).
+    std::array<int, 12> edges{};
+    /// The box side of each quad of region->boundaries().
+    std::vector<Face> skinFaces;
+  };
 
-    /// One cut of a cutValid() call.
-    struct PlannedCut
-    {
-        VoxelId seed = EMPTY_VOXEL;
-        Axis axis = Axis::X;
-    };
+  /// One cut of a cutValid() call.
+  struct PlannedCut {
+    VoxelId seed = EMPTY_VOXEL;
+    Axis axis = Axis::X;
+  };
 
-    /// What a dual region looks like to computePrimaryRegions().
-    struct DualInfo
-    {
-        /// Bounding box: its voxels span the cells [lo, hi).
-        Index3 lo, hi;
-        /// Grid corner at the middle of the bounding box, rounded down.
-        Index3 middle;
-        /// Per axis: dual regions across a cut on the -axis side (parents)
-        /// and on the +axis side (children).
-        std::array<RegionSet, 3> parents, children;
-        Index3 target;
-        /// The grid corner closest to `target` touching every piece the
-        /// region can be split into, on the middle planes of the split axes.
-        Index3 node;
-    };
+  /// What a dual region looks like to computePrimaryRegions().
+  struct DualInfo {
+    /// Bounding box: its voxels span the cells [lo, hi).
+    Index3 lo, hi;
+    /// Grid corner at the middle of the bounding box, rounded down.
+    Index3 middle;
+    /// Per axis: dual regions across a cut on the -axis side (parents)
+    /// and on the +axis side (children).
+    std::array<RegionSet, 3> parents, children;
+    Index3 target;
+    /// The grid corner closest to `target` touching every piece the
+    /// region can be split into, on the middle planes of the split axes.
+    Index3 node;
+  };
 
-    explicit VoxelMeshCutter(const VoxelMesh& mesh);
+  explicit VoxelMeshCutter(const VoxelMesh &mesh);
 
-    VoxelMeshCutter(const VoxelMeshCutter&) = delete;
-    VoxelMeshCutter& operator=(const VoxelMeshCutter&) = delete;
+  VoxelMeshCutter(const VoxelMeshCutter &) = delete;
+  VoxelMeshCutter &operator=(const VoxelMeshCutter &) = delete;
 
-    const VoxelMesh& mesh() const { return mesh_; }
+  const VoxelMesh &mesh() const { return mesh_; }
 
-    // --- Cutting ------------------------------------------------------------
+  // --- Cutting ------------------------------------------------------------
 
-    /// Cuts with the plane normal to `axis` through voxel `seed`, then rebuilds
-    /// the primary regions (on failure they are left empty and
-    /// primaryRegionError() says why). Throws std::invalid_argument for an
-    /// invalid seed or axis, and CutError if no link is cut or a dual region
-    /// stays connected around the cut. Does not check the dual structure.
-    void cut(VoxelId seed, Axis axis);
+  /// Cuts with the plane normal to `axis` through voxel `seed`, then rebuilds
+  /// the primary regions (on failure they are left empty and
+  /// primaryRegionError() says why). Throws std::invalid_argument for an
+  /// invalid seed or axis, and CutError if no link is cut or a dual region
+  /// stays connected around the cut. Does not check the dual structure.
+  void cut(VoxelId seed, Axis axis);
 
-    /// Applies `cuts` as one transaction: if a cut fails or the result is not
-    /// a valid dual structure, every cut is undone and the error rethrown.
-    void cutValid(const std::vector<PlannedCut>& cuts);
-    void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
+  /// Applies `cuts` as one transaction: if a cut fails or the result is not
+  /// a valid dual structure, every cut is undone and the error rethrown.
+  void cutValid(const std::vector<PlannedCut> &cuts);
+  void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
 
-    /// Why the dual structure is not valid, or empty if it is: valid means the
-    /// primary regions are built and there is at least one. Voxels that the
-    /// node split of their dual region gives to a corner of no box
-    /// (unclaimedVoxelCount()) are fine: they are flooded into the neighbouring
-    /// boxes, distorting them. Every dual region being a corner of a box is
-    /// ensured by canCut() (visibility), not checked here.
-    std::string dualStructureError() const;
+  /// Why the dual structure is not valid, or empty if it is: valid means the
+  /// primary regions are built and there is at least one. Voxels that the
+  /// node split of their dual region gives to a corner of no box
+  /// (unclaimedVoxelCount()) are fine: they are flooded into the neighbouring
+  /// boxes, distorting them. Every dual region being a corner of a box is
+  /// ensured by canCut() (visibility), not checked here.
+  std::string dualStructureError() const;
 
-    /// Voxels claimed by no box in the last computePrimaryRegions(), before
-    /// they were flooded into the primary regions around them.
-    std::size_t unclaimedVoxelCount() const { return primary_.unclaimedVoxels; }
+  /// Voxels claimed by no box in the last computePrimaryRegions(), before
+  /// they were flooded into the primary regions around them.
+  std::size_t unclaimedVoxelCount() const { return primary_.unclaimedVoxels; }
 
-    /// Whether a cut normal to `axis` through voxel `id` is allowed: the voxel
-    /// is still linked to a +axis neighbour and visible along both other
-    /// axes. Throws std::invalid_argument for an invalid voxel or axis.
-    bool canCut(VoxelId id, Axis axis) const;
+  /// Whether a cut normal to `axis` through voxel `id` is allowed: the voxel
+  /// is still linked to a +axis neighbour and visible along both other
+  /// axes. Throws std::invalid_argument for an invalid voxel or axis.
+  bool canCut(VoxelId id, Axis axis) const;
 
-    /// A cut normal to an axis makes its surface voxels visible along it, with
-    /// the voxels in line with them up to the mesh's boundary.
-    bool isVisible(VoxelId id, Axis axis) const { return visibility(id) & (1u << axisIndex(axis)); }
-    /// Bit a: visible along axis a.
-    std::uint8_t visibility(VoxelId id) const { return dual_.visibility[id]; }
+  /// A cut normal to an axis makes its surface voxels visible along it, with
+  /// the voxels in line with them up to the mesh's boundary.
+  bool isVisible(VoxelId id, Axis axis) const { return visibility(id) & (1u << axisIndex(axis)); }
+  /// Bit a: visible along axis a.
+  std::uint8_t visibility(VoxelId id) const { return dual_.visibility[id]; }
 
-    MeshRegion& dualRoot() { return dualRoot_; }
-    const MeshRegion& dualRoot() const { return dualRoot_; }
+  MeshRegion &dualRoot() { return dualRoot_; }
+  const MeshRegion &dualRoot() const { return dualRoot_; }
 
-    /// Leaves of the dual region tree, in tree order. They partition the voxels.
-    std::vector<MeshRegion*> dualRegions();
-    MeshRegion& dualRegionOf(VoxelId id) const { return *dual_.regionOf[id]; }
-    /// Dual regions sharing a voxel face with `region`.
-    const RegionSet& dualNeighbours(const MeshRegion& region) const;
-    /// Per grid cell: index of its dual region in dualRegions(), or -1.
-    VoxelField<std::int32_t> dualRegionField();
+  /// Leaves of the dual region tree, in tree order. They partition the voxels.
+  std::vector<MeshRegion *> dualRegions();
+  MeshRegion &dualRegionOf(VoxelId id) const { return *dual_.regionOf[id]; }
+  /// Dual regions sharing a voxel face with `region`.
+  const RegionSet &dualNeighbours(const MeshRegion &region) const;
+  /// Per grid cell: index of its dual region in dualRegions(), or -1.
+  VoxelField<std::int32_t> dualRegionField();
 
-    /// The faces cut so far, one quad per cut link, normals along +axis,
-    /// grouped by cut index.
-    const QuadMesh& cuts() const { return dual_.cuts; }
-    int cutCount() const { return static_cast<int>(dual_.cutAxes.size()); }
-    Axis cutAxis(int cut) const { return dual_.cutAxes[static_cast<std::size_t>(cut)]; }
+  /// The faces cut so far, one quad per cut link, normals along +axis,
+  /// grouped by cut index.
+  const QuadMesh &cuts() const { return dual_.cuts; }
+  int cutCount() const { return static_cast<int>(dual_.cutAxes.size()); }
+  Axis cutAxis(int cut) const { return dual_.cutAxes[static_cast<std::size_t>(cut)]; }
 
-    /// Whether voxel `id` is linked to its neighbour one step along `axis` in
-    /// direction `dir`. False if there is no neighbour.
-    bool isLinked(VoxelId id, Axis axis, int dir) const;
-    /// Faces whose link has been cut, as bits sideIndex(axis, dir).
-    std::uint8_t cutFaces(VoxelId id) const { return dual_.cutFaces[id]; }
+  /// Whether voxel `id` is linked to its neighbour one step along `axis` in
+  /// direction `dir`. False if there is no neighbour.
+  bool isLinked(VoxelId id, Axis axis, int dir) const;
+  /// Faces whose link has been cut, as bits sideIndex(axis, dir).
+  std::uint8_t cutFaces(VoxelId id) const { return dual_.cutFaces[id]; }
 
-    /// Works without computePrimaryRegions().
-    DualInfo dualInfo(const MeshRegion& dual) const;
+  /// Works without computePrimaryRegions().
+  DualInfo dualInfo(const MeshRegion &dual) const;
 
-    // --- Primary regions ----------------------------------------------------
+  // --- Primary regions ----------------------------------------------------
 
-    /// Builds the primary regions, their nodes and edges from the dual
-    /// regions. Throws PrimaryRegionError if a dual region is the same corner
-    /// of two boxes, a node is outside one of its boxes, or two nodes cannot
-    /// be joined; previous results are then kept.
-    void computePrimaryRegions();
+  /// Builds the primary regions, their nodes and edges from the dual
+  /// regions. Throws PrimaryRegionError if a dual region is the same corner
+  /// of two boxes, a node is outside one of its boxes, or two nodes cannot
+  /// be joined; previous results are then kept.
+  void computePrimaryRegions();
 
-    /// How much cheaper a grid edge along a sharp edge of the surface is for
-    /// edge paths, in [0, 1). Default 0.05.
-    double sharpEdgeBonus() const { return sharpEdgeBonus_; }
-    /// Throws std::invalid_argument outside [0, 1).
-    void setSharpEdgeBonus(double bonus);
+  /// How much cheaper a grid edge along a sharp edge of the surface is for
+  /// edge paths, in [0, 1). Default 0.05.
+  double sharpEdgeBonus() const { return sharpEdgeBonus_; }
+  /// Throws std::invalid_argument outside [0, 1).
+  void setSharpEdgeBonus(double bonus);
 
-    /// Why the primary regions could not be rebuilt after the last cut, or empty.
-    const std::string& primaryRegionError() const { return primaryRegionError_; }
+  /// Why the primary regions could not be rebuilt after the last cut, or empty.
+  const std::string &primaryRegionError() const { return primaryRegionError_; }
 
-    const std::vector<PrimaryRegion>& primaryRegions() const { return primary_.regions; }
-    const std::vector<PrimaryEdge>& primaryEdges() const { return primary_.edges; }
+  const std::vector<PrimaryRegion> &primaryRegions() const { return primary_.regions; }
+  const std::vector<PrimaryEdge> &primaryEdges() const { return primary_.edges; }
 
-    /// Node of dual region `dual`. Throws std::invalid_argument if it has none.
-    const Index3& node(const MeshRegion& dual) const;
+  /// Node of dual region `dual`. Throws std::invalid_argument if it has none.
+  const Index3 &node(const MeshRegion &dual) const;
 
-    /// Per grid cell: index of its primary region, or -1.
-    VoxelField<std::int32_t> primaryRegionField() const;
+  /// Per grid cell: index of its primary region, or -1.
+  VoxelField<std::int32_t> primaryRegionField() const;
 
-    /// Integer coordinates of each primary region in their adjacency graph:
-    /// B is one step along +a from A when B's -a side is A's +a side.
-    /// Connected groups are placed side by side along X, one step apart.
-    std::vector<Index3> primaryRegionCoordinates() const;
+  /// Integer coordinates of each primary region in their adjacency graph:
+  /// B is one step along +a from A when B's -a side is A's +a side.
+  /// Connected groups are placed side by side along X, one step apart.
+  std::vector<Index3> primaryRegionCoordinates() const;
 
 private:
-    struct DualStructure
-    {
-        PerVoxel<MeshRegion*> regionOf;
-        PerVoxel<std::uint8_t> cutFaces;
-        PerVoxel<std::uint8_t> visibility;
-        std::unordered_map<const MeshRegion*, RegionSet> neighbours;
-        GridQuadMesh cuts;
-        std::vector<Axis> cutAxes;
-    };
+  struct DualStructure {
+    PerVoxel<MeshRegion *> regionOf;
+    PerVoxel<std::uint8_t> cutFaces;
+    PerVoxel<std::uint8_t> visibility;
+    std::unordered_map<const MeshRegion *, RegionSet> neighbours;
+    GridQuadMesh cuts;
+    std::vector<Axis> cutAxes;
+  };
 
-    struct PrimaryStructure
-    {
-        std::vector<PrimaryRegion> regions;
-        std::vector<PrimaryEdge> edges;
-        PerVoxel<std::int32_t> primaryOf;
-        std::unordered_map<const MeshRegion*, Index3> nodes;
-        std::size_t unclaimedVoxels = 0;
-    };
+  struct PrimaryStructure {
+    std::vector<PrimaryRegion> regions;
+    std::vector<PrimaryEdge> edges;
+    PerVoxel<std::int32_t> primaryOf;
+    std::unordered_map<const MeshRegion *, Index3> nodes;
+    std::size_t unclaimedVoxels = 0;
+  };
 
-    struct Split;
+  struct Split;
 
-    PrimaryStructure noPrimaryRegions() const;
-    void rebuildPrimaryRegions();
+  PrimaryStructure noPrimaryRegions() const;
+  void rebuildPrimaryRegions();
 
-    std::vector<VoxelId> cutSurface(VoxelId seed, Axis axis) const;
-    std::vector<Split> linksToCut(const std::vector<VoxelId>& surface, Axis axis) const;
-    void splitSides(std::vector<Split>& splits, Axis axis, const std::string& where) const;
-    void cutLinks(const std::vector<Split>& splits, Axis axis);
-    std::vector<MeshRegion*> replaceSplitRegions(std::vector<Split>& splits);
-    void connectNewRegions(const std::vector<MeshRegion*>& created);
-    void markVisible(const std::vector<VoxelId>& surface, Axis axis);
+  std::vector<VoxelId> cutSurface(VoxelId seed, Axis axis) const;
+  std::vector<Split> createSplitsFromSurface(const std::vector<VoxelId> &surface, Axis axis) const;
+  void floodFillEachSideOfSplits(std::vector<Split> &splits, Axis axis,
+                                 const std::string &where) const;
+  void createDualCut(const std::vector<Split> &splits, Axis axis);
+  std::vector<MeshRegion *> replaceSplitRegions(std::vector<Split> &splits);
+  void updateRegionConnectivity(const std::vector<MeshRegion *> &created);
+  void markVisible(const std::vector<VoxelId> &surface, Axis axis);
 
-    const VoxelMesh& mesh_;
-    MeshRegion dualRoot_;
-    DualStructure dual_;
-    PrimaryStructure primary_;
-    std::string primaryRegionError_;
-    double sharpEdgeBonus_ = 0.05;
+  const VoxelMesh &mesh_;
+  MeshRegion dualRoot_;
+  DualStructure dual_;
+  PrimaryStructure primary_;
+  std::string primaryRegionError_;
+  double sharpEdgeBonus_ = 0.05;
 };
