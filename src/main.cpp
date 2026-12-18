@@ -86,7 +86,7 @@ void makeFirstCut(VoxelMeshCutter &cutter) {
   std::cout << "First cut through voxel " << formatCell(cutter.mesh().position(center)) << "\n";
   try {
     cutter.cutValid({{center, Axis::X}, {center, Axis::Y}, {center, Axis::Z}});
-  } catch (const std::exception &e) {
+  } catch (const CutError &e) {
     std::cerr << "First cut rejected: " << e.what() << "\n";
   }
   printSummary(cutter);
@@ -96,7 +96,10 @@ void printCandidate(int cut, const VoxelMesh &mesh, const CutCandidate &candidat
   std::cout << "Cut " << cut << ": cluster of " << candidate.cluster.size()
             << " voxels (heuristic <= " << candidate.threshold << "), center voxel "
             << formatCell(mesh.position(candidate.worst)) << ", node " << formatCell(candidate.node)
-            << ", seed " << formatCell(mesh.position(candidate.seed)) << ", uvw "
+            << ", seed "
+            << (candidate.seed == EMPTY_VOXEL ? std::string("none (barycenter not on a voxel)")
+                                              : formatCell(mesh.position(candidate.seed)))
+            << ", uvw "
             << candidate.worstUvw.transpose() << ", cluster uvw "
             << candidate.clusterUvw.transpose() << " -> node uvw " << candidate.nodeUvw.transpose()
             << ", cluster bbox " << candidate.clusterSize.transpose() << ", stretch "
@@ -107,15 +110,19 @@ void printCandidate(int cut, const VoxelMesh &mesh, const CutCandidate &candidat
 /// Tries the candidate's axes in order, keeping the first valid cut.
 bool cutAlongFirstValidAxis(VoxelMeshCutter &cutter, const CutCandidate &candidate) {
   std::cout << "\n  axes to try:";
-  for (const Axis axis : candidate.axes)
+  for (const Axis axis : candidate.axes) {
     std::cout << " " << axisName(axis);
+    const VoxelId axisSeed = candidate.axisSeeds[axisIndex(axis)];
+    if (axisSeed != candidate.seed)
+      std::cout << " (at " << formatCell(cutter.mesh().position(axisSeed)) << ", on the surface)";
+  }
   for (const Axis axis : allAxes)
     if (std::find(candidate.axes.begin(), candidate.axes.end(), axis) == candidate.axes.end())
-      std::cout << " (" << axisName(axis) << " not allowed at the seed)";
+      std::cout << " (" << axisName(axis) << ": no allowed voxel found)";
   std::cout << "\n";
   for (const Axis axis : candidate.axes) {
     try {
-      cutter.cutValid(candidate.seed, axis);
+      cutter.cutValid(candidate.axisSeeds[axisIndex(axis)], axis);
       std::cout << "  " << axisName(axis) << ": cut\n";
       return true;
     } catch (const CutError &e) {

@@ -20,10 +20,12 @@ struct CutError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-/// A cut that would leave the dual structure invalid (see
-/// VoxelMeshCutter::dualStructureError). Thrown by cutValid() after undoing the cuts.
-struct InvalidCutError : CutError {
-  using CutError::CutError;
+/// Cuts after which no primary region can be built (see
+/// VoxelMeshCutter::dualStructureError). Thrown by cutValid() after undoing
+/// the cuts. Not a CutError: trying another cut is not the answer, the run
+/// must stop.
+struct NoPrimaryRegionError : std::logic_error {
+  using std::logic_error::logic_error;
 };
 
 /// Primary regions that cannot be built from the dual regions. The previous
@@ -127,9 +129,9 @@ public:
   /// stays connected around the cut. Does not check the dual structure.
   void cut(VoxelId seed, Axis axis);
 
-  /// Applies `cuts` as one transaction: if a cut fails, the result is not a
-  /// valid dual structure, or it has no more primary regions than before,
-  /// every cut is undone and the error rethrown.
+  /// Applies `cuts` as one transaction: if a cut fails (CutError) or no
+  /// primary region can be built from the result (NoPrimaryRegionError, an
+  /// all-capitals message), every cut is undone and the error thrown.
   void cutValid(const std::vector<PlannedCut> &cuts);
   void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
 

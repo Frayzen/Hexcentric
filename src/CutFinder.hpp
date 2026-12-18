@@ -21,10 +21,13 @@ enum class AxisRule {
 /// Where the next cut should go, from the cut heuristic of every primary
 /// region (doc/algorithm.typ, "Next cut").
 struct CutCandidate {
-  /// The quantile of all finite heuristics: hexahedra at or below it are "low".
+  /// The quantile of the finite heuristics of the cluster's primary region
+  /// (the one holding the lowest heuristic): its hexahedra at or below it
+  /// are "low".
   double threshold = 0.0;
-  /// The largest face-connected cluster of low voxels (ties: the one
-  /// holding the lowest voxel id), its bounding box size and barycenter.
+  /// The largest face-connected cluster of low voxels of that primary
+  /// region (ties: the one holding the lowest voxel id), its bounding box
+  /// size and barycenter.
   std::vector<VoxelId> cluster;
   VoxelMesh::Index3 clusterSize = VoxelMesh::Index3::Zero();
   VoxelMesh::Vec3 barycenter = VoxelMesh::Vec3::Zero();
@@ -38,8 +41,14 @@ struct CutCandidate {
   /// The dual region of `worst` and its node.
   const MeshRegion *dual = nullptr;
   VoxelMesh::Index3 node = VoxelMesh::Index3::Zero();
-  /// The voxel of `dual` closest to the midpoint between `worst` and the node.
+  /// The voxel holding the cluster's barycenter, or EMPTY_VOXEL if the
+  /// barycenter is on an empty cell or outside the grid.
   VoxelId seed = EMPTY_VOXEL;
+  /// Per axis: where to cut along it. `seed` if the cut is allowed there
+  /// (VoxelMeshCutter::canCut); otherwise, from the surface voxel nearest to
+  /// the barycenter, the nearest surface voxel reached by walking the
+  /// surface where it is allowed. EMPTY_VOXEL if none.
+  std::array<VoxelId, 3> axisSeeds{EMPTY_VOXEL, EMPTY_VOXEL, EMPTY_VOXEL};
   /// (u, v, w) of the center of `worst`'s hexahedron, and of the node.
   VoxelMesh::Vec3 worstUvw = VoxelMesh::Vec3::Zero();
   VoxelMesh::Vec3 nodeUvw = VoxelMesh::Vec3::Zero();
@@ -63,8 +72,8 @@ struct CutCandidate {
   /// `worst` between cut faces or boundaries (minus `worst` itself); 0 if
   /// either step is 0, `worst` then lying on a cut (or the boundary).
   VoxelMesh::Index3 sumReach = VoxelMesh::Index3::Zero();
-  /// Axes allowed at `seed` (VoxelMeshCutter::canCut), best first by the
-  /// AxisRule; ties keep X, Y, Z order.
+  /// Axes with an axis seed, best first by the AxisRule; ties keep X, Y, Z
+  /// order.
   std::vector<Axis> axes;
 };
 
@@ -72,4 +81,4 @@ struct CutCandidate {
 /// heuristic. Throws std::invalid_argument if `quantile` is not in [0, 1].
 /// The cubifiers must come from `cutter`'s current primary regions.
 CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
-                              double quantile = 0.05, AxisRule rule = AxisRule::MulReach);
+                              double quantile = 0.01, AxisRule rule = AxisRule::ClusterThinnest);

@@ -1,6 +1,9 @@
 #include "TestUtils.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <set>
+#include <string>
 
 using test::Index3;
 using test::makeBox;
@@ -366,8 +369,19 @@ TEST(ValidCuts, FirstCutNeedsAllThreeAxes)
     VoxelMeshCutter cutter(mesh);
     EXPECT_FALSE(cutter.dualStructureError().empty()); // no box yet
 
-    // One cut alone closes no box: rejected and undone.
-    EXPECT_THROW(cutter.cutValid(mesh.id(1, 1, 1), Axis::X), InvalidCutError);
+    // One cut alone closes no box: undone, and an all-capitals error.
+    try
+    {
+        cutter.cutValid(mesh.id(1, 1, 1), Axis::X);
+        ADD_FAILURE() << "no NoPrimaryRegionError";
+    }
+    catch (const NoPrimaryRegionError& e)
+    {
+        const std::string message = e.what();
+        EXPECT_TRUE(std::none_of(message.begin(), message.end(),
+                                 [](unsigned char c) { return std::islower(c); }))
+            << message;
+    }
     EXPECT_EQ(cutter.cutCount(), 0);
     EXPECT_EQ(cutter.dualRegions().size(), 1u);
     EXPECT_TRUE(cutter.cuts().empty());
@@ -384,7 +398,7 @@ TEST(ValidCuts, FirstCutNeedsAllThreeAxes)
     EXPECT_EQ(cutter.unclaimedVoxelCount(), 0u);
 }
 
-TEST(ValidCuts, CutAddingNoBoxIsRejected)
+TEST(ValidCuts, CutAddingNoBoxIsKept)
 {
     const VoxelMesh mesh = boxWithoutCorner();
     VoxelMeshCutter cutter(mesh);
@@ -395,17 +409,13 @@ TEST(ValidCuts, CutAddingNoBoxIsRejected)
     ASSERT_EQ(cutter.primaryRegions().size(), 1u);
 
     // An X cut at x = 4: the slab beyond it has no voxel where y, z >= 3, so
-    // its 3 dual regions can close no box. The cut is undone.
-    const auto dualsBefore = cutter.dualRegions();
-    EXPECT_THROW(cutter.cutValid(mesh.id(4, 0, 0), Axis::X), InvalidCutError);
-
-    EXPECT_EQ(cutter.cutCount(), 3);
-    EXPECT_EQ(cutter.dualRegions(), dualsBefore);
-    EXPECT_TRUE(cutter.isLinked(mesh.id(4, 0, 0), Axis::X, +1));
+    // its 3 dual regions close no box. Primary regions can still be built
+    // (their voxels are flooded into the existing box), so the cut is kept.
+    EXPECT_NO_THROW(cutter.cutValid(mesh.id(4, 0, 0), Axis::X));
+    EXPECT_EQ(cutter.cutCount(), 4);
     EXPECT_EQ(cutter.primaryRegions().size(), 1u);
-    EXPECT_EQ(cutter.unclaimedVoxelCount(), 0u);
+    EXPECT_GT(cutter.unclaimedVoxelCount(), 0u);
     EXPECT_TRUE(test::dualInvariants(cutter));
-    EXPECT_TRUE(primaryInvariants(cutter));
 }
 
 TEST(PrimaryRegions, CornerOfNoBoxIsFlooded)

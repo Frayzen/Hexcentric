@@ -102,7 +102,6 @@ index).
   ([`boundaryDistance`], [6], [Filled voxels between this voxel and the boundary, per direction, in the order of @sides.]),
   ([`boundaryDepth`], [1], [Depth along the axes (@depth).]),
   ([`boundaryManhattan`], [1], [Manhattan distance to the nearest boundary (@depth).]),
-  ([`firstCutScore`], [1], [`boundaryDepth × boundaryManhattan`, maximized by the first cut (@depth).]),
   ([`dual`], [1], [Index of the voxel's dual region.]),
   ([`dualVoxels`], [1], [Voxel count of that dual region.]),
   ([`dualNeighbours`], [1], [Dual regions sharing a face with it.]),
@@ -122,13 +121,14 @@ On each axis, the distance to the nearest boundary is
 `min(d−, d+) + 1`, where `d−` and `d+` are the two `boundaryDistance` values on
 that axis. `boundaryDepth` is the sum over the 3 axes. `boundaryManhattan` is
 the Manhattan distance to the nearest empty cell or the grid's edge (1 next to
-the boundary), and `firstCutScore` is `boundaryDepth × boundaryManhattan`.
+the boundary).
 
-The first cut goes along X, Y and Z through the best-scoring voxel whose three cut
+The first cut goes along X, Y and Z through the voxel with the largest
+`boundaryManhattan` whose three cut
 planes leave filled voxels in all 8 octants around it, so that the cut can close
 a box of 8 dual regions (a mesh with a missing corner would otherwise be cut at
 that corner and give no primary region). If no voxel qualifies, the deepest
-voxel overall is used. Ties go to the first voxel in grid order (i, then j,
+voxel overall is used. Ties go to the largest `boundaryDepth`, then to the first voxel in grid order (i, then j,
 then k).
 
 == Node target <node>
@@ -248,17 +248,21 @@ with $n = 10$ (`Cubifier::heuristicPower`). $s$ is 1 at the cube's center and
 
 Where the next automatic cut would go, as points.
 
-+ Hexahedra with a `cutHeuristic` in the lowest 5 % (over all primary regions)
-  are low.
-+ Low voxels touching through faces form clusters; the largest one wins.
++ Only the primary region holding the lowest `cutHeuristic` is looked at.
++ Its hexahedra with a `cutHeuristic` in its lowest 1 % (the quantile of that
+  region's values only) are low.
++ Low voxels of that region touching through faces form clusters; the
+  largest one wins.
 + The cluster's voxel closest to its barycenter is the center voxel.
-+ The seed is the voxel of the center voxel's dual region closest to the
-  midpoint between the center voxel and that dual region's node.
-+ The cut goes through the seed, normal to the axis along which the cluster's
++ The seed is the voxel holding the cluster's barycenter. Per axis, the cut
+  goes there if `canCut` allows it; otherwise through the nearest surface
+  voxel allowing it, found by walking the surface from the surface voxel
+  nearest to the barycenter (the axis is skipped if there is none).
++ The cut is normal to the axis along which the cluster's
   parametric barycenter (mean (u, v, w) of its hexahedra in the center voxel's
   primary region) is furthest from the cube corner of the center voxel's dual
-  region, among the axes `canCut` allows at the seed (the next one if that cut
-  fails or is invalid).
+  region, among the axes with a place to cut (the next one if that cut
+  fails).
 
 #fields(
   ([`role`], [1], [What the point is, see below.]),
@@ -267,7 +271,7 @@ Where the next automatic cut would go, as points.
 #values(
   ([`role = 0`], [Center voxel of the largest low cluster (center of the voxel).]),
   ([`role = 1`], [Node of that voxel's dual region (a grid corner).]),
-  ([`role = 2`], [Seed voxel: where the cut goes.]),
+  ([`role = 2`], [Where the cut goes along an allowed axis: one point per axis.]),
   ([`role = 3`], [Barycenter of the cluster (may lie outside it).]),
   ([`role = 4`], [A voxel of the cluster (one point per voxel).]),
 )

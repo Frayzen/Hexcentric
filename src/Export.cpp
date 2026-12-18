@@ -59,7 +59,7 @@ struct CutterVoxelFields
     explicit CutterVoxelFields(const VoxelMesh& mesh)
         : cell(mesh, Vec3i::Constant(-1)), cutFaces(mesh, 0), visibility(mesh, Vec3i::Zero()),
           canCut(mesh, Vec3i::Zero()), boundaryDepth(mesh, 0), boundaryManhattan(mesh, 0),
-          firstCutScore(mesh, 0), dual(mesh, -1), dualVoxels(mesh, 0),
+          dual(mesh, -1), dualVoxels(mesh, 0),
           dualNeighbours(mesh, 0), dualParents(mesh, Vec3i::Zero()), dualChildren(mesh, Vec3i::Zero()),
           dualNode(mesh, Eigen::Vector3d::Zero()), dualNodeCorner(mesh, Vec3i::Constant(-1)),
           dualTarget(mesh, Vec3i::Constant(-1)), isNode(mesh, 0), primaryCorner(mesh, -1)
@@ -75,7 +75,6 @@ struct CutterVoxelFields
             .addField("boundaryDistance", boundaryDistance)
             .addField("boundaryDepth", boundaryDepth)
             .addField("boundaryManhattan", boundaryManhattan)
-            .addField("firstCutScore", firstCutScore)
             .addField("dual", dual)
             .addField("dualVoxels", dualVoxels)
             .addField("dualNeighbours", dualNeighbours)
@@ -94,7 +93,6 @@ struct CutterVoxelFields
     VoxelField<Vec3i> visibility, canCut;
     BoundaryDistances boundaryDistance;
     VoxelField<std::int32_t> boundaryDepth, boundaryManhattan;
-    VoxelField<double> firstCutScore;
     VoxelField<std::int32_t> dual, dualVoxels, dualNeighbours;
     VoxelField<Vec3i> dualParents, dualChildren;
     VoxelField<Eigen::Vector3d> dualNode;
@@ -111,8 +109,6 @@ void fillBoundaryFields(const VoxelMesh& mesh, CutterVoxelFields& fields)
     {
         const Index3& ijk = mesh.position(v);
         fields.boundaryDepth(ijk) = boundaryDepth(fields.boundaryDistance(ijk));
-        fields.firstCutScore(ijk) = static_cast<double>(
-            firstCutScore(fields.boundaryDistance(ijk), fields.boundaryManhattan(ijk)));
     }
 }
 
@@ -384,8 +380,14 @@ std::vector<std::string> exportCutCandidate(const VoxelMesh& mesh, const CutCand
         ClusterVoxel = 4,
     };
     std::vector<Eigen::Vector3d> points{mesh.voxelCenter(candidate.worst), mesh.cornerPosition(candidate.node),
-                                        mesh.voxelCenter(candidate.seed), candidate.barycenter};
-    IntField role("role", {CenterVoxel, DualNode, Seed, Barycenter});
+                                        candidate.barycenter};
+    IntField role("role", {CenterVoxel, DualNode, Barycenter});
+    for (const VoxelId seed : candidate.axisSeeds)
+        if (seed != EMPTY_VOXEL)
+        {
+            points.push_back(mesh.voxelCenter(seed));
+            role.add(Seed);
+        }
     for (const VoxelId v : candidate.cluster)
     {
         points.push_back(mesh.voxelCenter(v));

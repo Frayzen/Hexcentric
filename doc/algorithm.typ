@@ -74,17 +74,16 @@ primary region. The meaning of each exported field is in `main.typ`.]
   axes. A deep voxel is central along every axis.
 + *Manhattan distance*: the L1 distance to the nearest empty cell or the grid's
   edge (1 next to the boundary), by a breadth-first search from the boundary
-  voxels. Unlike the depth, it sees boundaries off the axes, such as a missing
-  corner next to the voxel.
-+ *Score*: depth × Manhattan distance.
+  voxels. Unlike the depth (only used to break ties), it sees
+  boundaries off the axes, such as a missing corner next to the voxel.
 + *Octant check*: three planes cutting just after voxel (i, j, k) split the grid
   into 8 octants. With a 3D prefix sum of filled cells, each octant's voxel
   count is known in constant time. Only voxels leaving *every* octant
   non-empty qualify: otherwise the first cut could not close a box (e.g. a
   mesh with a missing corner, cut at that corner).
-+ The first-cut voxel is the qualifying voxel with the highest score (ties:
-  first in grid order, i, then j, then k); if none qualifies, the best voxel
-  overall.
++ The first-cut voxel is the qualifying voxel with the largest Manhattan
+  distance (ties: the largest depth, then first in grid order, i, then j,
+  then k); if none qualifies, the deepest voxel overall.
 + Cut along X, Y and Z through it, as one validated transaction (@valid): the
   3 cuts are kept together only if they give a valid dual structure.
 
@@ -129,18 +128,19 @@ The dual structure is *valid* when the primary regions can be built and there
 is at least one (@primary). Voxels claimed by no box are flooded into the boxes
 around them.
 
-`cutValid` applies one or more cuts as a transaction. After the last one it
-checks validity, and that there are more primary regions than before the call:
-a cut that adds no box is rejected. If a cut fails or the result is rejected,
-*every* cut of the call is undone (dual regions, links, visibility, cut surfaces
-and primary regions are exactly as before) and the error is thrown
-(`InvalidCutError` for a rejected result). The first cut needs its 3 cuts in one call: one cut alone
-closes no box. Automatic cuts are validated one at a time.
+`cutValid` applies one or more cuts as a transaction. If a cut fails
+(`CutError`), or no primary region can be built from the result, *every* cut
+of the call is undone (dual regions, links, visibility, cut surfaces and
+primary regions are exactly as before) and the error is thrown. The second
+case is `NoPrimaryRegionError`, with an all-capitals message: it is not a
+`CutError`, so the automatic loop does not try another axis, and the run stops.
+The first cut needs its 3 cuts in one call: one cut alone closes no box.
+Automatic cuts are validated one at a time.
 
-Typical rejection: a cut beside a missing corner of the mesh (B6). The cut
-plane only reaches the 3 dual regions that have material there, and the box
-they would form needs its 8th corner in the empty part; without the check, the
-3 new pieces would belong to no box and be flooded into the existing one.
+A cut that adds no box is, for now, kept: e.g. a cut beside a missing corner
+of the mesh (B6), whose plane only reaches the 3 dual regions that have
+material there; their voxels belong to no box and are flooded into the
+existing one.
 
 `cut` itself does not check validity (it is the building block; tests use it
 to build intermediate states).
@@ -322,21 +322,32 @@ place to cut.
 = Choosing the next cut <next>
 #code("src/CutFinder.cpp")
 
-+ *Low hexahedra*: those with a finite heuristic in the lowest 5 % (quantile
-  over every primary region).
-+ *Clusters*: low voxels connected through faces (across primary regions).
-  The largest cluster wins (ties: the one holding the lowest voxel id).
++ *Primary region*: the one holding the lowest finite heuristic. The rest
+  only looks at it.
++ *Low hexahedra*: those of that region with a finite heuristic in its lowest
+  `quantile` (1 % by default), the quantile taken over that region's values
+  only.
++ *Clusters*: low voxels connected through faces, inside that region. The
+  largest cluster wins (ties: the one holding the lowest voxel id), so the
+  whole cluster is in one primary region.
 + *Center voxel*: the cluster's voxel closest to its barycenter (the
   barycenter itself may lie outside the cluster).
 + *Node*: the node of the center voxel's dual region.
-+ *Seed*: the voxel of that dual region closest to the midpoint between the
-  center voxel and the node.
++ *Seed*: the voxel holding the cluster's barycenter; none if the
+  barycenter is on an empty cell or outside the grid.
++ *Axis seeds*: per axis $a$, where to cut. The seed if `canCut` allows $a$
+  there. Otherwise, start from the *surface voxel* (one with a missing face
+  neighbour) nearest to the barycenter, and walk the surface ring by ring
+  through any touching surface voxel (faces, edges or corners): the first ring
+  holding a voxel where `canCut` allows $a$ gives the axis seed, the one of
+  them nearest to the barycenter (ties: lowest voxel id). None if the walk
+  finds no such voxel.
 + *Stretch*: for each hexahedron of the cluster, $J = partial (u, v, w) \/ partial x$
   at its center; column $a$ is how far the parametric position moves per unit
   of world distance along axis $a$. The stretch of axis $a$ is the mean of the
   length of that column over the cluster (lengths are averaged, not matrices,
   so opposite orientations cannot cancel).
-+ *Axes*: those allowed at the seed (`canCut`), ordered by an `AxisRule`:
++ *Axes*: those with an axis seed, ordered by an `AxisRule`:
   - `ClusterThinnest`: by increasing size of the cluster's bounding
     box (in voxels), so the cut plane contains the cluster's two longest
     directions: a band of bad hexahedra lies in the cut plane.
@@ -363,13 +374,12 @@ place to cut.
   - `ParametricSeparation`: by decreasing
   $|"node"_(u v w) - "cluster"_(u v w)|$. The cluster's $(u, v, w)$ is its
   parametric barycenter: the mean of the centers of its hexahedra (each the
-  mean of its nodes) in the center voxel's primary region; hexahedra of other
-  primary regions are left out, as they map to other cubes. The node's
+  mean of its nodes), all in the center voxel's primary region. The node's
   $(u, v, w)$ is the corner of that cube given to the center voxel's dual
   region. The first axis is the one separating them most.
 
-  The seed is chosen before the axes, so an axis not allowed at the seed (no
-  linked neighbour one step along it) is skipped even if it ranks first.
+  The seed is chosen before the axes; an axis with no axis seed is skipped
+  even if it ranks first.
 
 = The loop <loop>
 #code("src/main.cpp")

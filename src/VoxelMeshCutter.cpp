@@ -3,6 +3,7 @@
 #include "Flooder.hpp"
 
 #include <cassert>
+#include <cctype>
 #include <numeric>
 #include <utility>
 
@@ -26,6 +27,12 @@ void checkAxis(Axis axis, const std::string &caller) {
   if (!isValidAxis(axis))
     throw std::invalid_argument("VoxelMeshCutter::" + caller + ": invalid axis " +
                                 std::to_string(axisIndex(axis)));
+}
+
+std::string toUpper(std::string text) {
+  for (char &c : text)
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return text;
 }
 
 std::uint8_t faceBit(Axis axis, int dir) {
@@ -278,7 +285,6 @@ void VoxelMeshCutter::cutValid(const std::vector<PlannedCut> &cuts) {
   DualStructure savedDual = dual_;
   PrimaryStructure savedPrimary = std::move(primary_);
   const std::string savedError = primaryRegionError_;
-  const std::size_t primaryCountBefore = savedPrimary.regions.size();
   primary_ = noPrimaryRegions();
 
   try {
@@ -286,10 +292,7 @@ void VoxelMeshCutter::cutValid(const std::vector<PlannedCut> &cuts) {
       cut(planned.seed, planned.axis);
     const std::string why = dualStructureError();
     if (!why.empty())
-      throw InvalidCutError("invalid dual structure after the cut(s): " + why);
-    if (primary_.regions.size() <= primaryCountBefore)
-      throw InvalidCutError("the cut(s) add no primary region (" +
-                            std::to_string(primary_.regions.size()) + " before and after)");
+      throw NoPrimaryRegionError(toUpper("no primary region can be built after the cut(s): " + why));
   } catch (...) {
     for (MeshRegion *leaf : leaves)
       leaf->clearChildren();

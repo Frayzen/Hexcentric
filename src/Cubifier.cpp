@@ -14,22 +14,18 @@ namespace {
 using Vec3 = Eigen::Vector3d;
 using ShapeGradients = Eigen::Matrix<double, 8, 3>;
 
-const VoxelMeshCutter::PrimaryRegion &
-checkedRegion(const VoxelMeshCutter &cutter, std::size_t primary) {
+const VoxelMeshCutter::PrimaryRegion &checkedRegion(const VoxelMeshCutter &cutter,
+                                                    std::size_t primary) {
   if (primary >= cutter.primaryRegions().size())
-    throw std::out_of_range("Cubifier: no primary region " +
-                            std::to_string(primary));
+    throw std::out_of_range("Cubifier: no primary region " + std::to_string(primary));
   return cutter.primaryRegions()[primary];
 }
 
-Vec3 cubeCorner(int c) {
-  return VoxelMesh::cubeCornerOffset(c).cast<double>().matrix();
-}
+Vec3 cubeCorner(int c) { return VoxelMesh::cubeCornerOffset(c).cast<double>().matrix(); }
 
 /// Corner i of the reference hexahedron [-1, 1]^3, VTK_HEXAHEDRON order.
 Vec3 referenceCorner(int i) {
-  return 2.0 * VoxelMesh::hexCornerOffset(i).cast<double>().matrix() -
-         Vec3::Ones();
+  return 2.0 * VoxelMesh::hexCornerOffset(i).cast<double>().matrix() - Vec3::Ones();
 }
 
 /// Gradients of the 8 Q1 shape functions at a point of [-1, 1]^3, one row per
@@ -76,10 +72,9 @@ const std::array<ShapeGradients, 8> &gaussPointGradients() {
 }
 
 template <int N>
-Eigen::SparseMatrix<double>
-assembleStiffness(const std::vector<std::array<std::int32_t, N>> &cells,
-                  const Eigen::Matrix<double, N, N> &element,
-                  std::size_t nodeCount) {
+Eigen::SparseMatrix<double> assembleStiffness(const std::vector<std::array<std::int32_t, N>> &cells,
+                                              const Eigen::Matrix<double, N, N> &element,
+                                              std::size_t nodeCount) {
   std::vector<Eigen::Triplet<double>> triplets;
   triplets.reserve(cells.size() * N * N);
   for (const auto &cell : cells)
@@ -102,11 +97,9 @@ Eigen::Matrix4d squareStiffness() {
 
 /// 1 at the cube's center, 0 on its sides.
 double centerScaling(const Vec3 &uvw, double power) {
-  const Vec3 inCube =
-      uvw.cwiseMax(0.0).cwiseMin(1.0); // solver noise may leave the cube
+  const Vec3 inCube = uvw.cwiseMax(0.0).cwiseMin(1.0); // solver noise may leave the cube
   return std::pow(2.0, 1.0 / power) *
-         std::pow((Vec3::Ones() - inCube).prod() * inCube.prod(),
-                  1.0 / (6.0 * power));
+         std::pow((Vec3::Ones() - inCube).prod() * inCube.prod(), 1.0 / (6.0 * power));
 }
 
 std::vector<bool> reachableFrom(const Eigen::SparseMatrix<double> &K,
@@ -119,9 +112,7 @@ std::vector<bool> reachableFrom(const Eigen::SparseMatrix<double> &K,
   while (!pending.empty()) {
     const std::size_t i = pending.front();
     pending.pop();
-    for (Eigen::SparseMatrix<double>::InnerIterator it(
-             K, static_cast<Eigen::Index>(i));
-         it; ++it) {
+    for (Eigen::SparseMatrix<double>::InnerIterator it(K, static_cast<Eigen::Index>(i)); it; ++it) {
       const auto j = static_cast<std::size_t>(it.row());
       if (!reached[j]) {
         reached[j] = true;
@@ -134,8 +125,7 @@ std::vector<bool> reachableFrom(const Eigen::SparseMatrix<double> &K,
 
 Eigen::VectorXd solveConjugateGradient(const Eigen::SparseMatrix<double> &A,
                                        const Eigen::VectorXd &rhs) {
-  Eigen::ConjugateGradient<Eigen::SparseMatrix<double>,
-                           Eigen::Lower | Eigen::Upper,
+  Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper,
                            Eigen::IncompleteCholesky<double>>
       solver;
   solver.setMaxIterations(10000);
@@ -178,9 +168,7 @@ public:
       fix(node, axis, uvw[axis]);
   }
 
-  Vec3 uvw(std::size_t node) const {
-    return {value[0][node], value[1][node], value[2][node]};
-  }
+  Vec3 uvw(std::size_t node) const { return {value[0][node], value[1][node], value[2][node]}; }
 
   std::array<std::vector<bool>, 3> fixed;
   std::array<std::vector<double>, 3> value;
@@ -191,8 +179,7 @@ public:
 // Building blocks
 // =============================================================================
 
-Eigen::Matrix<double, 8, 8>
-Cubifier::hexStiffness(const std::array<Vec3, 8> &X) {
+Eigen::Matrix<double, 8, 8> Cubifier::hexStiffness(const std::array<Vec3, 8> &X) {
   Eigen::Matrix<double, 8, 8> stiffness = Eigen::Matrix<double, 8, 8>::Zero();
   for (const double xi : {-gaussPoint, gaussPoint})
     for (const double eta : {-gaussPoint, gaussPoint})
@@ -204,15 +191,13 @@ Cubifier::hexStiffness(const std::array<Vec3, 8> &X) {
         const double detJ = J.determinant();
         if (!std::isfinite(detJ) || detJ <= 1e-300)
           throw CubifierError("degenerate hexahedron");
-        const ShapeGradients gradN =
-            J.transpose().fullPivLu().solve(dN.transpose()).transpose();
+        const ShapeGradients gradN = J.transpose().fullPivLu().solve(dN.transpose()).transpose();
         stiffness.noalias() += gradN * gradN.transpose() * detJ;
       }
   return stiffness;
 }
 
-std::size_t Cubifier::solveHarmonic(const Eigen::SparseMatrix<double> &K,
-                                    std::vector<bool> &fixed,
+std::size_t Cubifier::solveHarmonic(const Eigen::SparseMatrix<double> &K, std::vector<bool> &fixed,
                                     std::vector<double> &values) {
   const std::size_t n = static_cast<std::size_t>(K.rows());
   const std::vector<bool> connected = reachableFrom(K, fixed);
@@ -238,8 +223,7 @@ std::size_t Cubifier::solveHarmonic(const Eigen::SparseMatrix<double> &K,
   std::vector<Eigen::Triplet<double>> triplets;
   Eigen::VectorXd rhs = Eigen::VectorXd::Zero(m);
   for (Eigen::Index row = 0; row < m; ++row)
-    for (Eigen::SparseMatrix<double>::InnerIterator it(
-             K, static_cast<Eigen::Index>(unknowns[row]));
+    for (Eigen::SparseMatrix<double>::InnerIterator it(K, static_cast<Eigen::Index>(unknowns[row]));
          it; ++it) {
       const auto j = static_cast<std::size_t>(it.row());
       if (fixed[j])
@@ -265,8 +249,7 @@ std::size_t Cubifier::solveHarmonic(const Eigen::SparseMatrix<double> &K,
 
 Cubifier::Cubifier(const VoxelMeshCutter &cutter, std::size_t primary)
     : cutter_(cutter), primary_(primary),
-      hexMesh_(voxelHexahedra(
-          cutter.mesh(), checkedRegion(cutter, primary).region->voxels())) {
+      hexMesh_(voxelHexahedra(cutter.mesh(), checkedRegion(cutter, primary).region->voxels())) {
   if (nodeCount() == 0)
     throw CubifierError(description() + " has no voxels");
 
@@ -285,9 +268,7 @@ Cubifier::Cubifier(const VoxelMeshCutter &cutter, std::size_t primary)
   computeQuality();
 }
 
-std::string Cubifier::description() const {
-  return "primary region " + std::to_string(primary_);
-}
+std::string Cubifier::description() const { return "primary region " + std::to_string(primary_); }
 
 int Cubifier::nodeAtCorner(Index cornerIndex, const char *what) const {
   const int node = hexMesh_.findCornerPoint(cornerIndex);
@@ -306,8 +287,7 @@ std::vector<int> Cubifier::skinNodes() const {
 void Cubifier::constrainCorners(Constraints &constraints) {
   const VoxelMesh &mesh = cutter_.mesh();
   for (int corner = 0; corner < 8; ++corner) {
-    const Index cornerIndex =
-        mesh.cornerIndex(cutter_.node(*region().duals[corner]));
+    const Index cornerIndex = mesh.cornerIndex(cutter_.node(*region().duals[corner]));
     const int node = nodeAtCorner(cornerIndex, "a corner node");
     kinds_[node] = Corner;
     constraints.fix(node, cubeCorner(corner));
@@ -330,8 +310,7 @@ void Cubifier::constrainEdges(Constraints &constraints) {
   }
 }
 
-void Cubifier::constrainSides(Constraints &constraints,
-                              const std::vector<int> &skinNode) {
+void Cubifier::constrainSides(Constraints &constraints, const std::vector<int> &skinNode) {
   for (const int node : skinNode)
     if (kinds_[node] == Interior)
       kinds_[node] = Surface;
@@ -344,8 +323,7 @@ void Cubifier::constrainSides(Constraints &constraints,
   }
 }
 
-void Cubifier::solveOnSkin(Constraints &constraints,
-                           const std::vector<int> &skinNode) const {
+void Cubifier::solveOnSkin(Constraints &constraints, const std::vector<int> &skinNode) const {
   const MeshRegionBoundaries &skin = region().region->boundaries();
   const std::size_t pointCount = skin.pointCount();
   const Eigen::SparseMatrix<double> K =
@@ -369,15 +347,13 @@ void Cubifier::solveInVolume(Constraints &constraints) const {
   // Voxels are all the same box: one element matrix for all.
   std::array<Vec3, 8> voxelCorners;
   for (int i = 0; i < 8; ++i)
-    voxelCorners[i] =
-        VoxelMesh::hexCornerOffset(i).cast<double>().matrix().cwiseProduct(
-            cutter_.mesh().voxelSize());
+    voxelCorners[i] = VoxelMesh::hexCornerOffset(i).cast<double>().matrix().cwiseProduct(
+        cutter_.mesh().voxelSize());
   const Eigen::SparseMatrix<double> K =
       assembleStiffness<8>(hexes(), hexStiffness(voxelCorners), nodeCount());
 
   for (int axis = 0; axis < 3; ++axis) {
-    const std::size_t free =
-        solveHarmonic(K, constraints.fixed[axis], constraints.value[axis]);
+    const std::size_t free = solveHarmonic(K, constraints.fixed[axis], constraints.value[axis]);
     if (free > 0)
       throw CubifierError(description() + ": " + std::to_string(free) +
                           " node(s) not connected to any constraint");
@@ -388,17 +364,15 @@ void Cubifier::solveInVolume(Constraints &constraints) const {
 // Quality
 // =============================================================================
 
-Eigen::Matrix3d Cubifier::worldJacobian(const Hex &hex,
-                                        const ShapeGradients &gradients) const {
+Eigen::Matrix3d Cubifier::worldJacobian(const Hex &hex, const ShapeGradients &gradients) const {
   Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
   for (int i = 0; i < 8; ++i)
     J.noalias() += nodePosition(hex[i]) * gradients.row(i);
   return J;
 }
 
-Eigen::Matrix3d
-Cubifier::parametricJacobian(const Hex &hex,
-                             const ShapeGradients &gradients) const {
+Eigen::Matrix3d Cubifier::parametricJacobian(const Hex &hex,
+                                             const ShapeGradients &gradients) const {
   Eigen::Matrix3d J = Eigen::Matrix3d::Zero();
   for (int i = 0; i < 8; ++i)
     J.noalias() += uvw_[hex[i]] * gradients.row(i);
@@ -410,11 +384,8 @@ double Cubifier::scaledJacobian(const Hex &hex) const {
   double scaled = 1.0;
   for (const ShapeGradients &gradients : cornerAndCenterGradients()) {
     const Eigen::Matrix3d J = parametricJacobian(hex, gradients);
-    const double columnLengths =
-        J.col(0).norm() * J.col(1).norm() * J.col(2).norm();
-    scaled =
-        std::min(scaled, columnLengths > 0.0 ? J.determinant() / columnLengths
-                                             : collapsed);
+    const double columnLengths = J.col(0).norm() * J.col(1).norm() * J.col(2).norm();
+    scaled = std::min(scaled, columnLengths > 0.0 ? J.determinant() / columnLengths : collapsed);
   }
   return scaled;
 }
@@ -433,9 +404,8 @@ void Cubifier::computeQuality() {
   const double voxelVolume = cutter_.mesh().voxelSize().prod();
   maxDistortion_ = -std::numeric_limits<double>::infinity();
   for (const Hex &hex : hexes()) {
-    jacobians_.push_back(
-        parametricJacobian(hex, centerGradients()).determinant() /
-        worldJacobian(hex, centerGradients()).determinant() * voxelVolume);
+    jacobians_.push_back(parametricJacobian(hex, centerGradients()).determinant() /
+                         worldJacobian(hex, centerGradients()).determinant() * voxelVolume);
     scaledJacobians_.push_back(scaledJacobian(hex));
     distortions_.push_back(gaussDistortions(hex));
     for (const double d : distortions_.back())
@@ -450,16 +420,15 @@ Eigen::Matrix3d Cubifier::mapJacobian(int hex) const {
 }
 
 int Cubifier::invertedCount() const {
-  return static_cast<int>(std::count_if(jacobians_.begin(), jacobians_.end(),
-                                        [](double j) { return j <= 0.0; }));
+  return static_cast<int>(
+      std::count_if(jacobians_.begin(), jacobians_.end(), [](double j) { return j <= 0.0; }));
 }
 
 std::vector<std::array<double, 8>> Cubifier::normalizedDistortions() const {
   std::vector<std::array<double, 8>> normalized(distortions_.size());
   for (std::size_t h = 0; h < normalized.size(); ++h)
     for (int i = 0; i < 8; ++i)
-      normalized[h][i] =
-          maxDistortion_ > 0.0 ? distortions_[h][i] / maxDistortion_ : 0.0;
+      normalized[h][i] = maxDistortion_ > 0.0 ? distortions_[h][i] / maxDistortion_ : 0.0;
   return normalized;
 }
 
@@ -475,19 +444,16 @@ std::vector<double> Cubifier::cutHeuristic() const {
     nodeScaling.push_back(centerScaling(uvw, heuristicPower_));
 
   const auto normalized = normalizedDistortions();
-  const double regionShare = static_cast<double>(cutter_.mesh().voxelCount()) /
-                             static_cast<double>(hexes().size());
+  // const double regionShare = static_cast<double>(cutter_.mesh().voxelCount()) /
+  //                            static_cast<double>(hexes().size());
   std::vector<double> heuristic(hexes().size());
   for (std::size_t h = 0; h < hexes().size(); ++h) {
     double scaling = std::numeric_limits<double>::infinity();
     for (const int node : hexes()[h])
       scaling = std::min(scaling, nodeScaling[node]);
-    const double minDistortion =
-        *std::min_element(normalized[h].begin(), normalized[h].end());
-    heuristic[h] =
-        scaling > 0.0
-            ? regionShare * (scaledJacobians_[h] + minDistortion) / scaling
-            : std::numeric_limits<double>::infinity();
+    const double minDistortion = *std::min_element(normalized[h].begin(), normalized[h].end());
+    heuristic[h] = scaling > 0.0 ? (scaledJacobians_[h] + minDistortion) / scaling
+                                 : std::numeric_limits<double>::infinity();
   }
   return heuristic;
 }
@@ -496,6 +462,5 @@ int Cubifier::bestCutHex() const {
   const auto heuristic = cutHeuristic();
   if (heuristic.empty())
     return -1;
-  return static_cast<int>(std::min_element(heuristic.begin(), heuristic.end()) -
-                          heuristic.begin());
+  return static_cast<int>(std::min_element(heuristic.begin(), heuristic.end()) - heuristic.begin());
 }

@@ -47,9 +47,35 @@ double quantileOf(std::vector<double> values, double quantile) {
   return values[k];
 }
 
-std::vector<VoxelId> largestLowCluster(const VoxelMesh &mesh, const PerVoxel<double> &value,
-                                       double threshold) {
-  auto isLow = [&](VoxelId v) { return value[v] <= threshold; };
+/// The primary region (index of its cubifier) holding the lowest finite heuristic.
+std::size_t lowestRegion(const VoxelMesh &mesh, const VoxelHeuristics &heuristics) {
+  VoxelId lowest = EMPTY_VOXEL;
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+    if (heuristics.hexOf[v].hex >= 0 && std::isfinite(heuristics.value[v]) &&
+        (lowest == EMPTY_VOXEL || heuristics.value[v] < heuristics.value[lowest]))
+      lowest = v;
+  return heuristics.hexOf[lowest].cubifier;
+}
+
+std::vector<double> finiteValuesIn(const VoxelMesh &mesh, const VoxelHeuristics &heuristics,
+                                   std::size_t region) {
+  std::vector<double> values;
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+    if (heuristics.hexOf[v].hex >= 0 && heuristics.hexOf[v].cubifier == region &&
+        std::isfinite(heuristics.value[v]))
+      values.push_back(heuristics.value[v]);
+  return values;
+}
+
+/// The largest face-connected cluster of voxels of primary region `region`
+/// whose heuristic is at most `threshold` (ties: the one holding the lowest
+/// voxel id).
+std::vector<VoxelId> largestLowCluster(const VoxelMesh &mesh, const VoxelHeuristics &heuristics,
+                                       std::size_t region, double threshold) {
+  auto isLow = [&](VoxelId v) {
+    return heuristics.hexOf[v].hex >= 0 && heuristics.hexOf[v].cubifier == region &&
+           heuristics.value[v] <= threshold;
+  };
   Flooder<VoxelMesh> flooder(mesh);
   flooder.setFilter(isLow);
 
@@ -86,6 +112,79 @@ VoxelId closestVoxel(const VoxelMesh &mesh, const std::vector<VoxelId> &voxels, 
     }
   }
   return closest;
+}
+
+/// The voxel whose cell holds `point`, or EMPTY_VOXEL if that cell is empty
+/// or outside the grid.
+VoxelId voxelAt(const VoxelMesh &mesh, const Vec3 &point) {
+  return mesh.voxelAt(mesh.worldToCell(point));
+}
+
+bool isSurfaceVoxel(const VoxelMesh &mesh, VoxelId v) { return mesh.neighbours(v).size() < 6; }
+
+/// The surface voxel (one missing face neighbour) whose center is nearest
+/// to `point`; ties: lowest id.
+VoxelId nearestSurfaceVoxel(const VoxelMesh &mesh, const Vec3 &point) {
+  VoxelId nearest = EMPTY_VOXEL;
+  double nearestDistance = std::numeric_limits<double>::infinity();
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+    if (isSurfaceVoxel(mesh, v)) {
+      const double distance = (mesh.voxelCenter(v) - point).squaredNorm();
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = v;
+      }
+    }
+  return nearest;
+}
+
+/// Walks the surface voxels from `start`, ring by ring through any touching
+/// surface voxel (faces, edges or corners), and returns the first ring's
+/// voxel nearest to `point` where a cut along `axis` is allowed;
+/// EMPTY_VOXEL if the walk finds none.
+VoxelId nearestAllowedOnSurface(const VoxelMeshCutter &cutter, VoxelId start, const Vec3 &point,
+                                Axis axis) {
+  const VoxelMesh &mesh = cutter.mesh();
+  PerVoxel<char> visited(mesh, 0);
+  std::vector<VoxelId> ring{start};
+  visited[start] = 1;
+  while (!ring.empty()) {
+    VoxelId nearest = EMPTY_VOXEL;
+    double nearestDistance = std::numeric_limits<double>::infinity();
+    for (const VoxelId v : ring)
+      if (cutter.canCut(v, axis)) {
+        const double distance = (mesh.voxelCenter(v) - point).squaredNorm();
+        if (distance < nearestDistance || (distance == nearestDistance && v < nearest)) {
+          nearestDistance = distance;
+          nearest = v;
+        }
+      }
+    if (nearest != EMPTY_VOXEL)
+      return nearest;
+    std::vector<VoxelId> next;
+    for (const VoxelId v : ring)
+      mesh.forEachNeighbour(
+          v,
+          [&](VoxelId n) {
+            if (!visited[n] && isSurfaceVoxel(mesh, n)) {
+              visited[n] = 1;
+              next.push_back(n);
+            }
+          },
+          Connectivity::Vertex);
+    ring = std::move(next);
+  }
+  return EMPTY_VOXEL;
+}
+
+/// Where to cut along `axis`: see CutCandidate::axisSeeds.
+VoxelId axisSeed(const VoxelMeshCutter &cutter, const CutCandidate &candidate, Axis axis) {
+  if (candidate.seed != EMPTY_VOXEL && cutter.canCut(candidate.seed, axis))
+    return candidate.seed;
+  const VoxelId start = nearestSurfaceVoxel(cutter.mesh(), candidate.barycenter);
+  if (start == EMPTY_VOXEL)
+    return EMPTY_VOXEL;
+  return nearestAllowedOnSurface(cutter, start, candidate.barycenter, axis);
 }
 
 Vec3 hexCenterUvw(const Cubifier &cubifier, int hex) {
@@ -146,7 +245,7 @@ std::vector<Axis> rankAxes(const VoxelMeshCutter &cutter, const CutCandidate &ca
                            AxisRule rule) {
   std::vector<Axis> axes;
   for (const Axis axis : allAxes)
-    if (cutter.canCut(candidate.seed, axis))
+    if (candidate.axisSeeds[axisIndex(axis)] != EMPTY_VOXEL)
       axes.push_back(axis);
 
   const Vec3 separation = (candidate.nodeUvw - candidate.clusterUvw).cwiseAbs();
@@ -189,8 +288,9 @@ CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<C
   if (heuristics.finiteValues.empty())
     return candidate;
 
-  candidate.threshold = quantileOf(heuristics.finiteValues, quantile);
-  candidate.cluster = largestLowCluster(mesh, heuristics.value, candidate.threshold);
+  const std::size_t region = lowestRegion(mesh, heuristics);
+  candidate.threshold = quantileOf(finiteValuesIn(mesh, heuristics, region), quantile);
+  candidate.cluster = largestLowCluster(mesh, heuristics, region, candidate.threshold);
   const auto [lo, hi] = mesh.bounds(candidate.cluster);
   candidate.clusterSize = hi - lo;
   candidate.barycenter = barycenterOf(mesh, candidate.cluster);
@@ -202,9 +302,9 @@ CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<C
 
   candidate.dual = &cutter.dualRegionOf(candidate.worst);
   candidate.node = cutter.node(*candidate.dual);
-  const Vec3 midpoint =
-      0.5 * (mesh.voxelCenter(candidate.worst) + mesh.cornerPosition(candidate.node));
-  candidate.seed = closestVoxel(mesh, candidate.dual->voxels(), midpoint);
+  candidate.seed = voxelAt(mesh, candidate.barycenter);
+  for (const Axis axis : allAxes)
+    candidate.axisSeeds[axisIndex(axis)] = axisSeed(cutter, candidate, axis);
 
   const Cubifier &cubifier = cubifiers[candidate.cubifier];
   candidate.worstUvw = hexCenterUvw(cubifier, candidate.hex);

@@ -6,7 +6,10 @@
 #include <Eigen/Eigenvalues>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <limits>
+#include <set>
 #include <unordered_map>
 
 using test::Index3;
@@ -250,7 +253,7 @@ TEST(CutFinder, AxesFollowParametricSeparation)
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
         EXPECT_GE(delta[static_cast<int>(next.axes[i])], delta[static_cast<int>(next.axes[i + 1])]);
     for (const Axis a : next.axes)
-        EXPECT_TRUE(cutter.canCut(next.seed, a));
+        EXPECT_TRUE(cutter.canCut(next.axisSeeds[axisIndex(a)], a));
 }
 
 TEST(CutFinder, AxesFollowReach)
@@ -282,7 +285,7 @@ TEST(CutFinder, AxesFollowReach)
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
         EXPECT_GE(next.maxReach[static_cast<int>(next.axes[i])], next.maxReach[static_cast<int>(next.axes[i + 1])]);
     for (const Axis a : next.axes)
-        EXPECT_TRUE(cutter.canCut(next.seed, a));
+        EXPECT_TRUE(cutter.canCut(next.axisSeeds[axisIndex(a)], a));
 }
 
 TEST(CutFinder, AxesFollowSpan)
@@ -327,7 +330,7 @@ TEST(CutFinder, AxesFollowDistortion)
     EXPECT_NEAR(next.stretch.y(), 1.0 / 6.0, 1e-6);
     EXPECT_NEAR(next.stretch.z(), 1.0 / 6.0, 1e-6);
     ASSERT_FALSE(next.axes.empty());
-    if (cutter.canCut(next.seed, Axis::X))
+    if (next.axisSeeds[axisIndex(Axis::X)] != EMPTY_VOXEL)
         EXPECT_EQ(next.axes.front(), Axis::X);
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
         EXPECT_LE(next.stretch[static_cast<int>(next.axes[i])],
@@ -376,4 +379,76 @@ TEST(CutFinder, AxesFollowClusterThinnestSide)
     for (std::size_t i = 0; i + 1 < next.axes.size(); ++i)
         EXPECT_LE(next.clusterSize[static_cast<int>(next.axes[i])],
                   next.clusterSize[static_cast<int>(next.axes[i + 1])]);
+}
+
+TEST(CutFinder, ClusterAndQuantileStayInOnePrimaryRegion)
+{
+    // Two primary regions side by side along X.
+    const VoxelMesh mesh = makeBox(12, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(3, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    cutter.cutValid(mesh.id(7, 2, 2), Axis::X);
+    ASSERT_EQ(cutter.primaryRegions().size(), 2u);
+    std::vector<Cubifier> cubifiers;
+    for (std::size_t p = 0; p < cutter.primaryRegions().size(); ++p)
+        cubifiers.emplace_back(cutter, p);
+
+    constexpr double quantile = 0.2;
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, quantile);
+    ASSERT_GE(next.hex, 0);
+
+    // The region holding the lowest heuristic, and its own quantile.
+    std::size_t lowestRegion = 0;
+    double lowest = std::numeric_limits<double>::infinity();
+    for (std::size_t c = 0; c < cubifiers.size(); ++c)
+        for (const double h : cubifiers[c].cutHeuristic())
+            if (h < lowest)
+            {
+                lowest = h;
+                lowestRegion = c;
+            }
+    EXPECT_EQ(next.cubifier, lowestRegion);
+    std::vector<double> values;
+    for (const double h : cubifiers[lowestRegion].cutHeuristic())
+        if (std::isfinite(h))
+            values.push_back(h);
+    std::sort(values.begin(), values.end());
+    EXPECT_EQ(next.threshold,
+              values[static_cast<std::size_t>(std::floor(quantile * static_cast<double>(values.size() - 1)))]);
+
+    // Every voxel of the cluster is a hexahedron of that region.
+    const auto& regionVoxels = cubifiers[lowestRegion].hexVoxels();
+    const std::set<VoxelId> inRegion(regionVoxels.begin(), regionVoxels.end());
+    ASSERT_FALSE(next.cluster.empty());
+    for (const VoxelId c : next.cluster)
+        EXPECT_TRUE(inRegion.count(c)) << "voxel " << c << " is outside the cluster's primary region";
+}
+
+TEST(CutFinder, SeedIsTheBarycenterVoxel)
+{
+    const VoxelMesh mesh = makeBox(12, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(3, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+
+    const CutCandidate next = findCutCandidate(cutter, cubifiers);
+    ASSERT_GE(next.hex, 0);
+    EXPECT_EQ(next.seed, mesh.voxelAt(mesh.worldToCell(next.barycenter)));
+    for (const Axis axis : allAxes)
+    {
+        const VoxelId axisSeed = next.axisSeeds[static_cast<std::size_t>(axisIndex(axis))];
+        const bool offered = std::find(next.axes.begin(), next.axes.end(), axis) != next.axes.end();
+        EXPECT_EQ(offered, axisSeed != EMPTY_VOXEL) << axisName(axis);
+        if (axisSeed == EMPTY_VOXEL)
+            continue;
+        EXPECT_TRUE(cutter.canCut(axisSeed, axis)) << axisName(axis);
+        // At the seed itself when allowed there, otherwise on the surface.
+        if (cutter.canCut(next.seed, axis))
+            EXPECT_EQ(axisSeed, next.seed) << axisName(axis);
+        else
+            EXPECT_LT(mesh.neighbours(axisSeed).size(), 6u) << axisName(axis);
+    }
 }
