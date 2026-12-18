@@ -178,6 +178,11 @@ For each dual region:
   through the middle of its bounding box, and the node touches every piece.
   Fallbacks: without the middle-plane condition, then the closest corner (the
   node check below reports it).
+  Unless the region is *inner* (a parent and a child on every axis), only
+  corners on the open surface (one of the 8 cells around is empty or outside
+  the grid) are candidates for the first two choices; if its node still ends
+  up off the open surface, the primary regions fail, so `cutValid` rejects the
+  cut.
 
 == Boxes
 
@@ -240,6 +245,10 @@ the box's voxels. Otherwise: error.
   not all (1 to 3) of the 4 voxels around the grid edge. For an inner edge,
   that is the line where its 4 primary regions meet; on a face, where 2 meet;
   on the surface, the region's own boundary.
++ *Open surface*: unless 4 primary regions share the edge, each grid edge must
+  also touch an empty cell (or the grid's edge): the path runs on the mesh's
+  open surface. An edge between 4 regions cannot (each owns one of the 4
+  cells), and every edge to an inner node (below) is one.
 + *Cost*: 1 per grid edge, or $1 - b$ along a sharp edge of the mesh's surface
   (1 or 3 of the 4 cells around it filled), $b = 0.05$ by default
   (`sharpEdgeBonus`). Among paths of about the same length, the one following

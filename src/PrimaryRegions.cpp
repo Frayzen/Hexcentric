@@ -234,6 +234,42 @@ std::vector<PrimaryEdge> makeEdges(const std::vector<Box> &boxes,
   return edges;
 }
 
+/// Whether the dual region has a parent and a child on every axis: its node
+/// is then inside the mesh, the only one allowed off the open surface.
+bool isInnerDual(const DualInfo &info) {
+  for (int axis = 0; axis < 3; ++axis)
+    if (info.parents[axis].empty() || info.children[axis].empty())
+      return false;
+  return true;
+}
+
+/// Whether grid corner `corner` is on the mesh's open surface: one of the 8
+/// cells around it is empty or outside the grid.
+bool onOpenSurface(const VoxelMesh &mesh, const Index3 &corner) {
+  int voxelsAround = 0;
+  mesh.forEachVoxelAroundCorner(corner, [&](VoxelId, int) { ++voxelsAround; });
+  return voxelsAround < 8;
+}
+
+/// Whether the grid edge (corner, corner + axis) is on the mesh's open
+/// surface: one of the 4 cells around it is empty or outside the grid.
+bool onOpenSurface(const VoxelMesh &mesh, const Index3 &corner, Axis axis) {
+  for (const Index3 &cell : VoxelMesh::cellsAroundEdge(corner, axis))
+    if (mesh.voxelAt(cell) == EMPTY_VOXEL)
+      return true;
+  return false;
+}
+
+/// Every node of a dual region that is not inner must be on the open surface.
+void checkNodesOnOpenSurface(const VoxelMesh &mesh, const std::vector<DualInfo> &infos) {
+  for (std::size_t d = 0; d < infos.size(); ++d)
+    if (!isInnerDual(infos[d]) && !onOpenSurface(mesh, infos[d].node))
+      throw PrimaryRegionError("the node " + cornerString(infos[d].node) + " of dual region " +
+                               std::to_string(d) +
+                               " is not on the mesh's open surface (no corner of the region "
+                               "touching every piece is)");
+}
+
 /// Whether the grid edge (corner, corner + axis) lies where all the `sharing`
 /// primary regions meet: each owns some, but not all, of the 4 cells around it.
 bool onBoundaryBetween(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
@@ -255,13 +291,15 @@ bool onBoundaryBetween(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &prim
 void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
                     const std::vector<DualInfo> &infos, const DualIndexMap &index,
                     double sharpEdgeBonus, std::vector<PrimaryEdge> &edges) {
-  auto gridEdgeCost = [&](Index from, Index to, const std::vector<int> &sharing) {
+  auto gridEdgeCost = [&](Index from, Index to, const std::vector<int> &sharing, bool openOnly) {
     const Index3 a = mesh.cornerFromIndex(from), b = mesh.cornerFromIndex(to);
     int axis = 0;
     while (a[axis] == b[axis])
       ++axis;
     const Index3 low = a.min(b);
     if (!onBoundaryBetween(mesh, primaryOf, low, axisFromIndex(axis), sharing))
+      return -1.0;
+    if (openOnly && !onOpenSurface(mesh, low, axisFromIndex(axis)))
       return -1.0;
     return mesh.isSharpEdge(low, axisFromIndex(axis)) ? 1.0 - sharpEdgeBonus : 1.0;
   };
@@ -276,11 +314,16 @@ void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primary
     if (from == to)
       throw PrimaryRegionError(what + ": both nodes are the same grid corner");
 
-    edge.path = shortestPath(cornerGraph, from, to,
-                             [&](Index i, Index j) { return gridEdgeCost(i, j, edge.primaries); });
+    // Only an edge between 4 boxes, which no empty cell can touch, leaves
+    // the open surface: every edge to an inner node is one.
+    const bool openOnly = edge.primaries.size() < 4;
+    edge.path = shortestPath(cornerGraph, from, to, [&](Index i, Index j) {
+      return gridEdgeCost(i, j, edge.primaries, openOnly);
+    });
     if (edge.path.empty())
       throw PrimaryRegionError(what + ": no path along the boundary between their " +
-                               std::to_string(edge.primaries.size()) + " primary region(s)");
+                               std::to_string(edge.primaries.size()) + " primary region(s)" +
+                               (openOnly ? " on the mesh's open surface" : ""));
   }
 }
 
@@ -452,10 +495,12 @@ bool onMiddlePlanes(const Index3 &corner, const DualInfo &info, unsigned splitAx
 /// The corner of the region's voxels closest to the target, by preference:
 /// on the middle planes of the split axes and touching every piece (so the
 /// region is split through the middle of its bounding box), else touching
-/// every piece, else any.
+/// every piece, else any. Unless the region is inner (isInnerDual), only
+/// corners on the open surface are taken for the first two.
 Index3 closestNode(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
                    const MeshRegion &dual, const DualInfo &info) {
   const unsigned axes = splitAxes(info);
+  const bool openOnly = !isInnerDual(info);
   enum Preference {
     OnMiddlePlanes = 0,
     TouchesEveryPiece = 1,
@@ -476,12 +521,15 @@ Index3 closestNode(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
         }
       };
       consider(AnyCorner);
-      if (distance < bestDistance[TouchesEveryPiece] || distance < bestDistance[OnMiddlePlanes])
-        if (touchesEveryPiece(mesh, dualOf, dual, corner, axes)) {
-          consider(TouchesEveryPiece);
-          if (onMiddlePlanes(corner, info, axes))
-            consider(OnMiddlePlanes);
-        }
+      if (distance >= bestDistance[TouchesEveryPiece] && distance >= bestDistance[OnMiddlePlanes])
+        continue;
+      if (openOnly && !onOpenSurface(mesh, corner))
+        continue;
+      if (touchesEveryPiece(mesh, dualOf, dual, corner, axes)) {
+        consider(TouchesEveryPiece);
+        if (onMiddlePlanes(corner, info, axes))
+          consider(OnMiddlePlanes);
+      }
     }
   for (const Preference preference : {OnMiddlePlanes, TouchesEveryPiece})
     if (bestDistance[preference] != std::numeric_limits<Index>::max())
@@ -568,6 +616,7 @@ void VoxelMeshCutter::computePrimaryRegions() {
       static_cast<std::size_t>(std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));
   floodUnclaimedVoxels(mesh_, dual_.regionOf, result.primaryOf, boxVoxels);
   checkNodesInBoxes(mesh_, boxes, infos, result.primaryOf);
+  checkNodesOnOpenSurface(mesh_, infos);
 
   result.regions = makePrimaryRegions(mesh_, boxes, duals, boxVoxels);
   result.edges = makeEdges(boxes, duals, result.regions);
