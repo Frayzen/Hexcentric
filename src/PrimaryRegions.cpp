@@ -251,25 +251,6 @@ bool onOpenSurface(const VoxelMesh &mesh, const Index3 &corner) {
   return voxelsAround < 8;
 }
 
-/// Whether the grid edge (corner, corner + axis) is on the mesh's open
-/// surface: one of the 4 cells around it is empty or outside the grid.
-bool onOpenSurface(const VoxelMesh &mesh, const Index3 &corner, Axis axis) {
-  for (const Index3 &cell : VoxelMesh::cellsAroundEdge(corner, axis))
-    if (mesh.voxelAt(cell) == EMPTY_VOXEL)
-      return true;
-  return false;
-}
-
-/// Every node of a dual region that is not inner must be on the open surface.
-void checkNodesOnOpenSurface(const VoxelMesh &mesh, const std::vector<DualInfo> &infos) {
-  for (std::size_t d = 0; d < infos.size(); ++d)
-    if (!isInnerDual(infos[d]) && !onOpenSurface(mesh, infos[d].node))
-      throw PrimaryRegionError("the node " + cornerString(infos[d].node) + " of dual region " +
-                               std::to_string(d) +
-                               " is not on the mesh's open surface (no corner of the region "
-                               "touching every piece is)");
-}
-
 /// Whether the grid edge (corner, corner + axis) lies where all the `sharing`
 /// primary regions meet: each owns some, but not all, of the 4 cells around it.
 bool onBoundaryBetween(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
@@ -288,18 +269,153 @@ bool onBoundaryBetween(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &prim
   return true;
 }
 
+/// Per axis, the side of the mesh the dual region is on: -1 with only
+/// children (the -axis side), +1 with only parents, 0 with both (inside along
+/// that axis). A box corner always has a parent or a child on every axis.
+int dualNormal(const DualInfo &info, int axis) {
+  return static_cast<int>(!info.parents[axis].empty()) -
+         static_cast<int>(!info.children[axis].empty());
+}
+
+/// Whether the path of an edge along `axis` may go through the inside of the
+/// mesh: both its dual regions have a 0 normal on the two other axes.
+/// Otherwise it must stay on the open surface.
+bool mayCrossInside(Axis axis, const DualInfo &low, const DualInfo &high) {
+  for (int other = 0; other < 3; ++other)
+    if (other != axisIndex(axis) && (dualNormal(low, other) != 0 || dualNormal(high, other) != 0))
+      return false;
+  return true;
+}
+
+/// The pieces of the open surface through a grid corner. Of the 8 cells
+/// around it (cells outside the grid are empty), filled ones are grouped by
+/// shared faces, and so are empty ones; each filled group touching an empty
+/// group across a face is a sheet. A flat or bent surface has one sheet. A
+/// corner whose cells are all filled but two diagonally opposite ones (or the
+/// other way round) has two, touching only at the corner.
+class CornerSheets {
+public:
+  static constexpr int maxSheets = 12; // at most one per face between the 8 cells
+
+  CornerSheets(const VoxelMesh &mesh, const Index3 &corner) {
+    // Cell k: bit a set when on the +a side of the corner.
+    std::array<bool, 8> filled;
+    std::array<int, 8> group;
+    for (int k = 0; k < 8; ++k) {
+      filled[k] = mesh.voxelAt(corner + VoxelMesh::cubeCornerOffset(k) - Index3::Ones()) !=
+                  EMPTY_VOXEL;
+      group[k] = k;
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (int k = 0; k < 8; ++k)
+        for (int a = 0; a < 3; ++a) {
+          const int n = k ^ (1 << a);
+          if (filled[n] == filled[k] && group[n] < group[k]) {
+            group[k] = group[n];
+            changed = true;
+          }
+        }
+    }
+
+    std::vector<std::pair<int, int>> sheets; // (filled group, empty group)
+    for (int axis = 0; axis < 3; ++axis)
+      for (const bool high : {false, true})
+        for (int face = 0; face < 4; ++face) {
+          const int across = (axis + 1 + face / 2) % 3, other = 3 - axis - across;
+          const int k = (static_cast<int>(high) << axis) | ((face % 2) << other);
+          const int n = k | (1 << across);
+          int &sheet = faceSheets_[edge(axis, high)][face];
+          sheet = -1;
+          if (filled[k] == filled[n])
+            continue;
+          const std::pair<int, int> key =
+              filled[k] ? std::make_pair(group[k], group[n]) : std::make_pair(group[n], group[k]);
+          const auto it = std::find(sheets.begin(), sheets.end(), key);
+          sheet = static_cast<int>(it - sheets.begin());
+          if (it == sheets.end())
+            sheets.push_back(key);
+        }
+  }
+
+  /// Sheet of face `face` (0 to 3) around the grid edge leaving the corner
+  /// towards +axis (high) or -axis, or -1 if the face is not on the surface.
+  /// Face f lies between two of the edge's 4 cells, across axis
+  /// (axis + 1 + f / 2) % 3, on side f % 2 of the remaining axis: both
+  /// corners of a grid edge number its faces the same way.
+  int faceSheet(int axis, bool high, int face) const { return faceSheets_[edge(axis, high)][face]; }
+
+private:
+  static int edge(int axis, bool high) { return 2 * axis + static_cast<int>(high); }
+
+  std::array<std::array<int, 4>, 6> faceSheets_{};
+};
+
+/// The grid corners on the open surface, one state per sheet, so that a path
+/// along it never crosses from one sheet to another where they only touch at
+/// a corner or along an edge. Both ends of the path are on any sheet.
+struct SurfaceSheetGraph {
+  static constexpr Index stride = CornerSheets::maxSheets + 1;
+  static constexpr int anySheet = CornerSheets::maxSheets;
+
+  const VoxelMesh &mesh;
+  Index goal; ///< VoxelMesh::cornerIndex of the path's end
+
+  static Index state(Index corner, int sheet) { return corner * stride + sheet; }
+  static Index cornerOf(Index state) { return state / stride; }
+};
+
+} // namespace
+
+template <>
+struct MeshTraits<SurfaceSheetGraph> {
+  using Id = Index;
+  static constexpr Id invalid = -1;
+
+  static std::size_t elementCount(const SurfaceSheetGraph &g) {
+    return static_cast<std::size_t>(g.mesh.cornerCount() * SurfaceSheetGraph::stride);
+  }
+  static std::size_t index(Id id) { return static_cast<std::size_t>(id); }
+
+  /// Along every grid edge with a face on the state's sheet, to the sheet of
+  /// that face at the other corner.
+  template <typename F>
+  static void forEachNeighbour(const SurfaceSheetGraph &g, Id id, F &&f) {
+    const int sheet = static_cast<int>(id % SurfaceSheetGraph::stride);
+    const Index3 corner = g.mesh.cornerFromIndex(SurfaceSheetGraph::cornerOf(id));
+    const CornerSheets here(g.mesh, corner);
+    for (int axis = 0; axis < 3; ++axis)
+      for (const bool high : {false, true}) {
+        Index3 next = corner;
+        next[axis] += high ? 1 : -1;
+        if (!g.mesh.containsCorner(next))
+          continue;
+        const Index nextCorner = g.mesh.cornerIndex(next);
+        const CornerSheets there(g.mesh, next);
+        for (int face = 0; face < 4; ++face) {
+          const int from = here.faceSheet(axis, high, face);
+          if (from == -1 || (sheet != SurfaceSheetGraph::anySheet && from != sheet))
+            continue;
+          f(SurfaceSheetGraph::state(nextCorner, nextCorner == g.goal
+                                                     ? SurfaceSheetGraph::anySheet
+                                                     : there.faceSheet(axis, !high, face)));
+        }
+      }
+  }
+};
+
+namespace {
+
 void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
                     const std::vector<DualInfo> &infos, const DualIndexMap &index,
                     double sharpEdgeBonus, std::vector<PrimaryEdge> &edges) {
-  auto gridEdgeCost = [&](Index from, Index to, const std::vector<int> &sharing, bool openOnly) {
+  auto gridEdgeCost = [&](Index from, Index to, const std::vector<int> &sharing) {
     const Index3 a = mesh.cornerFromIndex(from), b = mesh.cornerFromIndex(to);
     int axis = 0;
     while (a[axis] == b[axis])
       ++axis;
     const Index3 low = a.min(b);
     if (!onBoundaryBetween(mesh, primaryOf, low, axisFromIndex(axis), sharing))
-      return -1.0;
-    if (openOnly && !onOpenSurface(mesh, low, axisFromIndex(axis)))
       return -1.0;
     return mesh.isSharpEdge(low, axisFromIndex(axis)) ? 1.0 - sharpEdgeBonus : 1.0;
   };
@@ -314,16 +430,29 @@ void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primary
     if (from == to)
       throw PrimaryRegionError(what + ": both nodes are the same grid corner");
 
-    // Only an edge between 4 boxes, which no empty cell can touch, leaves
-    // the open surface: every edge to an inner node is one.
-    const bool openOnly = edge.primaries.size() < 4;
-    edge.path = shortestPath(cornerGraph, from, to, [&](Index i, Index j) {
-      return gridEdgeCost(i, j, edge.primaries, openOnly);
-    });
+    // The path lies where all the boxes sharing the edge meet, and on the
+    // open surface unless both nodes are inside on the two other axes.
+    const bool inside = mayCrossInside(edge.axis, infos[lowDual], infos[highDual]);
+    if (inside) {
+      edge.path = shortestPath(cornerGraph, from, to, [&](Index i, Index j) {
+        return gridEdgeCost(i, j, edge.primaries);
+      });
+    } else {
+      const SurfaceSheetGraph surface{mesh, to};
+      const std::vector<Index> states = shortestPath(
+          surface, SurfaceSheetGraph::state(from, SurfaceSheetGraph::anySheet),
+          SurfaceSheetGraph::state(to, SurfaceSheetGraph::anySheet), [&](Index i, Index j) {
+            return gridEdgeCost(SurfaceSheetGraph::cornerOf(i), SurfaceSheetGraph::cornerOf(j),
+                                edge.primaries);
+          });
+      edge.path.clear();
+      for (const Index state : states)
+        edge.path.push_back(SurfaceSheetGraph::cornerOf(state));
+    }
     if (edge.path.empty())
       throw PrimaryRegionError(what + ": no path along the boundary between their " +
                                std::to_string(edge.primaries.size()) + " primary region(s)" +
-                               (openOnly ? " on the mesh's open surface" : ""));
+                               (inside ? "" : " on the mesh's open surface"));
   }
 }
 
@@ -495,20 +624,24 @@ bool onMiddlePlanes(const Index3 &corner, const DualInfo &info, unsigned splitAx
 /// The corner of the region's voxels closest to the target, by preference:
 /// on the middle planes of the split axes and touching every piece (so the
 /// region is split through the middle of its bounding box), else touching
-/// every piece, else any. Unless the region is inner (isInnerDual), only
-/// corners on the open surface are taken for the first two.
+/// every piece, else any. Unless the region is inner (isInnerDual), corners
+/// on the open surface come first for the first two; if there is none, the
+/// same two off the surface.
 Index3 closestNode(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
                    const MeshRegion &dual, const DualInfo &info) {
   const unsigned axes = splitAxes(info);
-  const bool openOnly = !isInnerDual(info);
+  const bool preferOpen = !isInnerDual(info);
   enum Preference {
-    OnMiddlePlanes = 0,
-    TouchesEveryPiece = 1,
-    AnyCorner = 2,
+    OpenOnMiddlePlanes = 0,
+    OpenTouchesEveryPiece = 1,
+    OnMiddlePlanes = 2,
+    TouchesEveryPiece = 3,
+    AnyCorner = 4,
   };
-  std::array<Index, 3> bestDistance;
+  std::array<Index, 5> bestDistance;
   bestDistance.fill(std::numeric_limits<Index>::max());
-  std::array<Index3, 3> best{info.target, info.target, info.target};
+  std::array<Index3, 5> best;
+  best.fill(info.target);
 
   for (const VoxelId v : dual.voxels())
     for (int c = 0; c < 8; ++c) {
@@ -521,17 +654,20 @@ Index3 closestNode(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
         }
       };
       consider(AnyCorner);
-      if (distance >= bestDistance[TouchesEveryPiece] && distance >= bestDistance[OnMiddlePlanes])
+      if (!touchesEveryPiece(mesh, dualOf, dual, corner, axes))
         continue;
-      if (openOnly && !onOpenSurface(mesh, corner))
+      const bool middle = onMiddlePlanes(corner, info, axes);
+      consider(TouchesEveryPiece);
+      if (middle)
+        consider(OnMiddlePlanes);
+      if (preferOpen && !onOpenSurface(mesh, corner))
         continue;
-      if (touchesEveryPiece(mesh, dualOf, dual, corner, axes)) {
-        consider(TouchesEveryPiece);
-        if (onMiddlePlanes(corner, info, axes))
-          consider(OnMiddlePlanes);
-      }
+      consider(OpenTouchesEveryPiece);
+      if (middle)
+        consider(OpenOnMiddlePlanes);
     }
-  for (const Preference preference : {OnMiddlePlanes, TouchesEveryPiece})
+  for (const Preference preference :
+       {OpenOnMiddlePlanes, OpenTouchesEveryPiece, OnMiddlePlanes, TouchesEveryPiece})
     if (bestDistance[preference] != std::numeric_limits<Index>::max())
       return best[preference];
   return best[AnyCorner];
@@ -616,7 +752,6 @@ void VoxelMeshCutter::computePrimaryRegions() {
       static_cast<std::size_t>(std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));
   floodUnclaimedVoxels(mesh_, dual_.regionOf, result.primaryOf, boxVoxels);
   checkNodesInBoxes(mesh_, boxes, infos, result.primaryOf);
-  checkNodesOnOpenSurface(mesh_, infos);
 
   result.regions = makePrimaryRegions(mesh_, boxes, duals, boxVoxels);
   result.edges = makeEdges(boxes, duals, result.regions);

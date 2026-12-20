@@ -300,15 +300,16 @@ void addHexFields(const Cubifier& cubifier, const Index3& coordinates, VtuGrid& 
     IntField coordinateField("coordinates", {}, 3);
     RealField jacobian("jacobian", cubifier.jacobians()), scaledJacobian("scaledJacobian", cubifier.scaledJacobians());
     RealField cutHeuristic("cutHeuristic", heuristic), distortion("distortion", {}, 8);
-    RealField normalizedDistortion("normalizedDistortion", {}, 8), minNormalized("minNormalizedDistortion");
+    RealField minNormalized("minNormalizedDistortion"), maxNormalized("maxNormalizedDistortion");
     for (std::size_t h = 0; h < hexCount; ++h)
     {
         inverted.add(cubifier.jacobians()[h] <= 0.0 ? 1 : 0);
         coordinateField.addTuple(coordinates);
         bestCut.add(static_cast<int>(h) == best ? 1 : 0);
         distortion.addTuple(Eigen::Map<const Eigen::Matrix<double, 8, 1>>(cubifier.distortions()[h].data()));
-        normalizedDistortion.addTuple(Eigen::Map<const Eigen::Matrix<double, 8, 1>>(normalized[h].data()));
-        minNormalized.add(*std::min_element(normalized[h].begin(), normalized[h].end()));
+        const auto [lo, hi] = std::minmax_element(normalized[h].begin(), normalized[h].end());
+        minNormalized.add(*lo);
+        maxNormalized.add(*hi);
     }
     grid.addCellField(voxelId);
     grid.addCellField(jacobian);
@@ -319,8 +320,8 @@ void addHexFields(const Cubifier& cubifier, const Index3& coordinates, VtuGrid& 
     grid.addCellField(cutHeuristic);
     grid.addCellField(bestCut);
     grid.addCellField(distortion);
-    grid.addCellField(normalizedDistortion);
     grid.addCellField(minNormalized);
+    grid.addCellField(maxNormalized);
 }
 
 void writeCubifier(const Cubifier& cubifier, const std::string& path, bool parametric, const Index3& coordinates)
@@ -396,4 +397,70 @@ std::vector<std::string> exportCutCandidate(const VoxelMesh& mesh, const CutCand
     const std::string path = prefix + "_next_cut.vtu";
     writePoints(points, path, {role});
     return {path};
+}
+
+std::vector<std::string> exportCutPlan(const VoxelMesh& mesh, const CutHeuristic& heuristic,
+                                       const CutPlan& plan, const std::string& prefix)
+{
+    std::vector<std::int32_t> inCluster(static_cast<std::size_t>(mesh.voxelCount()), 0);
+    for (const VoxelId v : plan.cluster)
+        inCluster[static_cast<std::size_t>(v)] = 1;
+    const std::string voxelPath = prefix + "_heuristic.vtu";
+    VoxelExporter(mesh)
+        .addField(IntField("primary", {heuristic.primary.begin(), heuristic.primary.end()}))
+        .addField(RealField("scaledJacobian", {heuristic.scaledJacobian.begin(), heuristic.scaledJacobian.end()}))
+        .addField(RealField("boundedScaledJacobian",
+                            {heuristic.boundedScaledJacobian.begin(), heuristic.boundedScaledJacobian.end()}))
+        .addField(RealField("smoothedScaledJacobian", {heuristic.smoothed.begin(), heuristic.smoothed.end()}))
+        .addField(IntField("cluster", inCluster))
+        .write(voxelPath);
+
+    enum Role : std::int32_t
+    {
+        Start = 0,
+        CutSeed = 1,
+        ClusterVoxel = 2,
+        Barycenter = 3,
+        Projection = 4,
+        Boundary = 5,
+    };
+    std::vector<Eigen::Vector3d> points;
+    IntField role("role");
+    if (plan.start != EMPTY_VOXEL)
+    {
+        points.push_back(mesh.voxelCenter(plan.start));
+        role.add(Start);
+    }
+    for (const CutPlan::AxisCut& cut : plan.cuts)
+    {
+        points.push_back(mesh.voxelCenter(cut.cut.seed));
+        role.add(CutSeed);
+    }
+    for (const VoxelId v : plan.cluster)
+    {
+        points.push_back(mesh.voxelCenter(v));
+        role.add(ClusterVoxel);
+    }
+    if (plan.start != EMPTY_VOXEL)
+    {
+        points.push_back(plan.barycenter);
+        role.add(Barycenter);
+    }
+    if (plan.otherDual)
+    {
+        points.push_back(plan.projection);
+        role.add(Projection);
+    }
+    IntField axis("axis", std::vector<std::int32_t>(points.size(), -1));
+    for (std::size_t c = 0; c < plan.cuts.size(); ++c)
+        axis.values[(plan.start != EMPTY_VOXEL ? 1 : 0) + c] = axisIndex(plan.cuts[c].axis);
+    for (const CutPlan::AxisCut& cut : plan.cuts)
+    {
+        points.push_back(cut.boundary);
+        role.add(Boundary);
+        axis.add(axisIndex(cut.axis));
+    }
+    const std::string pointPath = prefix + "_next_cut.vtu";
+    writePoints(points, pointPath, {role, axis});
+    return {voxelPath, pointPath};
 }

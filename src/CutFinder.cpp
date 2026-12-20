@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <queue>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace {
@@ -89,6 +91,124 @@ std::vector<VoxelId> largestLowCluster(const VoxelMesh &mesh, const VoxelHeurist
       inCluster[v] = 1;
     if (cluster.size() > largest.size())
       largest = cluster;
+  }
+  return largest;
+}
+
+/// A cluster grown from the lowest heuristic, and the axis normal to the
+/// box side whose 4 dual regions it reached (-1 if none).
+struct GrownCluster {
+  std::vector<VoxelId> voxels;
+  double highest = 0.0;
+  int sideAxis = -1;
+};
+
+/// Box corner (0..7) of each dual region of primary region `primary`.
+std::unordered_map<const MeshRegion *, int> cornerOfDual(const VoxelMeshCutter &cutter,
+                                                         std::size_t primary) {
+  std::unordered_map<const MeshRegion *, int> corner;
+  const auto &duals = cutter.primaryRegions()[primary].duals;
+  for (int c = 0; c < 8; ++c)
+    corner.emplace(duals[static_cast<std::size_t>(c)], c);
+  return corner;
+}
+
+/// The axis of a box side whose 4 corners are all in `touched` (bit c:
+/// corner c), or -1. X, then Y, then Z; low side first.
+int completeSideAxis(unsigned touched) {
+  for (int axis = 0; axis < 3; ++axis)
+    for (const unsigned side : {0u, 1u}) {
+      bool complete = true;
+      for (int c = 0; c < 8; ++c)
+        if (((static_cast<unsigned>(c) >> axis) & 1u) == side && !(touched & (1u << c)))
+          complete = false;
+      if (complete)
+        return axis;
+    }
+  return -1;
+}
+
+/// Grows a face-connected cluster in the primary region of `seed` (a voxel
+/// with a finite heuristic), from `seed`, always adding the neighbour with
+/// the lowest finite heuristic, until it touches the 4 dual regions of one
+/// side of the box.
+GrownCluster growUntilFourDualSide(const VoxelMeshCutter &cutter,
+                                   const std::vector<Cubifier> &cubifiers,
+                                   const VoxelHeuristics &heuristics, VoxelId seed) {
+  const VoxelMesh &mesh = cutter.mesh();
+  const std::size_t region = heuristics.hexOf[seed].cubifier;
+  auto inRegion = [&](VoxelId v) {
+    return heuristics.hexOf[v].hex >= 0 && heuristics.hexOf[v].cubifier == region &&
+           std::isfinite(heuristics.value[v]);
+  };
+  const auto cornerOf = cornerOfDual(cutter, cubifiers[region].primaryIndex());
+
+  using Entry = std::pair<double, VoxelId>;
+  std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> frontier;
+  PerVoxel<char> queued(mesh, 0);
+  frontier.push({heuristics.value[seed], seed});
+  queued[seed] = 1;
+
+  GrownCluster grown;
+  grown.highest = heuristics.value[seed];
+  unsigned touched = 0;
+  while (!frontier.empty()) {
+    const auto [value, v] = frontier.top();
+    frontier.pop();
+    grown.voxels.push_back(v);
+    grown.highest = std::max(grown.highest, value);
+    const auto corner = cornerOf.find(&cutter.dualRegionOf(v));
+    if (corner != cornerOf.end())
+      touched |= 1u << corner->second;
+    grown.sideAxis = completeSideAxis(touched);
+    if (grown.sideAxis >= 0)
+      break;
+    mesh.forEachNeighbour(v, [&](VoxelId n) {
+      if (!queued[n] && inRegion(n)) {
+        queued[n] = 1;
+        frontier.push({heuristics.value[n], n});
+      }
+    });
+  }
+  return grown;
+}
+
+/// Voxels with a finite heuristic, lowest first (ties: lower voxel id).
+std::vector<VoxelId> byIncreasingHeuristic(const VoxelMesh &mesh,
+                                           const VoxelHeuristics &heuristics) {
+  std::vector<VoxelId> voxels;
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+    if (heuristics.hexOf[v].hex >= 0 && std::isfinite(heuristics.value[v]))
+      voxels.push_back(v);
+  std::sort(voxels.begin(), voxels.end(), [&](VoxelId a, VoxelId b) {
+    return heuristics.value[a] != heuristics.value[b] ? heuristics.value[a] < heuristics.value[b]
+                                                      : a < b;
+  });
+  return voxels;
+}
+
+/// growUntilFourDualSide() from the lowest heuristic; while the cluster has
+/// fewer than `minShare` of its primary region's voxels, again from the next
+/// lowest voxel that no cluster tried so far contains. If none is large
+/// enough, the largest one (ties: the first).
+GrownCluster growLargeEnoughCluster(const VoxelMeshCutter &cutter,
+                                    const std::vector<Cubifier> &cubifiers,
+                                    const VoxelHeuristics &heuristics, double minShare) {
+  const VoxelMesh &mesh = cutter.mesh();
+  PerVoxel<char> tried(mesh, 0);
+  GrownCluster largest;
+  for (const VoxelId seed : byIncreasingHeuristic(mesh, heuristics)) {
+    if (tried[seed])
+      continue;
+    GrownCluster grown = growUntilFourDualSide(cutter, cubifiers, heuristics, seed);
+    const std::size_t primary = cubifiers[heuristics.hexOf[seed].cubifier].primaryIndex();
+    const double regionVoxels = static_cast<double>(cutter.primaryRegions()[primary].region->size());
+    if (static_cast<double>(grown.voxels.size()) >= minShare * regionVoxels)
+      return grown;
+    for (const VoxelId v : grown.voxels)
+      tried[v] = 1;
+    if (grown.voxels.size() > largest.voxels.size())
+      largest = std::move(grown);
   }
   return largest;
 }
@@ -268,6 +388,7 @@ std::vector<Axis> rankAxes(const VoxelMeshCutter &cutter, const CutCandidate &ca
     case AxisRule::MulReach:
       return candidate.mulReach[a] > candidate.mulReach[b];
     case AxisRule::ParametricSeparation:
+    case AxisRule::FourDualSide:
       break;
     }
     return separation[a] > separation[b];
@@ -278,9 +399,11 @@ std::vector<Axis> rankAxes(const VoxelMeshCutter &cutter, const CutCandidate &ca
 } // namespace
 
 CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
-                              double quantile, AxisRule rule) {
+                              double quantile, AxisRule rule, double minClusterShare) {
   if (!(quantile >= 0.0 && quantile <= 1.0))
     throw std::invalid_argument("findCutCandidate: quantile must be in [0, 1]");
+  if (!(minClusterShare >= 0.0 && minClusterShare <= 1.0))
+    throw std::invalid_argument("findCutCandidate: minClusterShare must be in [0, 1]");
 
   const VoxelMesh &mesh = cutter.mesh();
   const VoxelHeuristics heuristics = heuristicPerVoxel(mesh, cubifiers);
@@ -288,9 +411,17 @@ CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<C
   if (heuristics.finiteValues.empty())
     return candidate;
 
-  const std::size_t region = lowestRegion(mesh, heuristics);
-  candidate.threshold = quantileOf(finiteValuesIn(mesh, heuristics, region), quantile);
-  candidate.cluster = largestLowCluster(mesh, heuristics, region, candidate.threshold);
+  int sideAxis = -1;
+  if (rule == AxisRule::FourDualSide) {
+    GrownCluster grown = growLargeEnoughCluster(cutter, cubifiers, heuristics, minClusterShare);
+    candidate.threshold = grown.highest;
+    candidate.cluster = std::move(grown.voxels);
+    sideAxis = grown.sideAxis;
+  } else {
+    const std::size_t region = lowestRegion(mesh, heuristics);
+    candidate.threshold = quantileOf(finiteValuesIn(mesh, heuristics, region), quantile);
+    candidate.cluster = largestLowCluster(mesh, heuristics, region, candidate.threshold);
+  }
   const auto [lo, hi] = mesh.bounds(candidate.cluster);
   candidate.clusterSize = hi - lo;
   candidate.barycenter = barycenterOf(mesh, candidate.cluster);
@@ -324,6 +455,11 @@ CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<C
     candidate.sumReach[axisIndex(axis)] = (minus == 0 || plus == 0) ? 0 : minus + plus;
     candidate.mulReach[axisIndex(axis)] = minus * plus;
   }
-  candidate.axes = rankAxes(cutter, candidate, rule);
+  if (rule == AxisRule::FourDualSide) {
+    if (sideAxis >= 0 && candidate.axisSeeds[static_cast<std::size_t>(sideAxis)] != EMPTY_VOXEL)
+      candidate.axes = {axisFromIndex(sideAxis)};
+  } else {
+    candidate.axes = rankAxes(cutter, candidate, rule);
+  }
   return candidate;
 }

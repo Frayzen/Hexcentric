@@ -395,7 +395,7 @@ TEST(CutFinder, ClusterAndQuantileStayInOnePrimaryRegion)
         cubifiers.emplace_back(cutter, p);
 
     constexpr double quantile = 0.2;
-    const CutCandidate next = findCutCandidate(cutter, cubifiers, quantile);
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, quantile, AxisRule::ClusterThinnest);
     ASSERT_GE(next.hex, 0);
 
     // The region holding the lowest heuristic, and its own quantile.
@@ -434,7 +434,7 @@ TEST(CutFinder, SeedIsTheBarycenterVoxel)
     std::vector<Cubifier> cubifiers;
     cubifiers.emplace_back(cutter, 0);
 
-    const CutCandidate next = findCutCandidate(cutter, cubifiers);
+    const CutCandidate next = findCutCandidate(cutter, cubifiers, 0.05, AxisRule::ClusterThinnest);
     ASSERT_GE(next.hex, 0);
     EXPECT_EQ(next.seed, mesh.voxelAt(mesh.worldToCell(next.barycenter)));
     for (const Axis axis : allAxes)
@@ -451,4 +451,105 @@ TEST(CutFinder, SeedIsTheBarycenterVoxel)
         else
             EXPECT_LT(mesh.neighbours(axisSeed).size(), 6u) << axisName(axis);
     }
+}
+
+TEST(CutFinder, FourDualSideGrowsUntilOneSideOfTheBox)
+{
+    const VoxelMesh mesh = makeBox(12, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(3, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+
+    const CutCandidate next = findCutCandidate(cutter, cubifiers); // FourDualSide
+    ASSERT_GE(next.hex, 0);
+    ASSERT_FALSE(next.cluster.empty());
+
+    // Box corner of each voxel of the cluster, and the sides they complete.
+    const auto& duals = cutter.primaryRegions()[0].duals;
+    auto cornerOf = [&](VoxelId id) {
+        for (int c = 0; c < 8; ++c)
+            if (duals[static_cast<std::size_t>(c)] == &cutter.dualRegionOf(id))
+                return c;
+        return -1;
+    };
+    auto completeAxis = [](unsigned touched) {
+        for (int axis = 0; axis < 3; ++axis)
+            for (const unsigned side : {0u, 1u})
+            {
+                bool complete = true;
+                for (int c = 0; c < 8; ++c)
+                    if (((static_cast<unsigned>(c) >> axis) & 1u) == side && !(touched & (1u << c)))
+                        complete = false;
+                if (complete)
+                    return axis;
+            }
+        return -1;
+    };
+    unsigned touched = 0, beforeLast = 0;
+    double highest = -std::numeric_limits<double>::infinity();
+    const std::vector<double> heuristic = cubifiers[0].cutHeuristic();
+    std::unordered_map<VoxelId, double> heuristicOf;
+    for (std::size_t h = 0; h < heuristic.size(); ++h)
+        heuristicOf[cubifiers[0].hexVoxels()[h]] = heuristic[h];
+    for (std::size_t i = 0; i < next.cluster.size(); ++i)
+    {
+        const int c = cornerOf(next.cluster[i]);
+        if (i + 1 < next.cluster.size() && c >= 0)
+            beforeLast |= 1u << c;
+        if (c >= 0)
+            touched |= 1u << c;
+        highest = std::max(highest, heuristicOf.at(next.cluster[i]));
+    }
+    // It stops at the first voxel completing a side, and offers only the
+    // axis normal to it.
+    const int axis = completeAxis(touched);
+    ASSERT_GE(axis, 0);
+    EXPECT_EQ(completeAxis(beforeLast), -1);
+    EXPECT_EQ(next.threshold, highest);
+    ASSERT_LE(next.axes.size(), 1u);
+    if (!next.axes.empty())
+        EXPECT_EQ(axisIndex(next.axes.front()), axis);
+
+    // Face-connected.
+    const std::set<VoxelId> inCluster(next.cluster.begin(), next.cluster.end());
+    std::set<VoxelId> reached{next.cluster.front()};
+    std::vector<VoxelId> pending{next.cluster.front()};
+    while (!pending.empty())
+    {
+        const VoxelId p = pending.back();
+        pending.pop_back();
+        for (const VoxelId n : mesh.neighbours(p))
+            if (inCluster.count(n) && reached.insert(n).second)
+                pending.push_back(n);
+    }
+    EXPECT_EQ(reached.size(), inCluster.size());
+}
+
+TEST(CutFinder, FourDualSideRegrowsTooSmallClusters)
+{
+    const VoxelMesh mesh = makeBox(12, 6, 6);
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(3, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    std::vector<Cubifier> cubifiers;
+    cubifiers.emplace_back(cutter, 0);
+    const double regionVoxels = static_cast<double>(cutter.primaryRegions()[0].region->size());
+
+    // Without a minimum: grown from the lowest heuristic.
+    const CutCandidate any = findCutCandidate(cutter, cubifiers, 0.01, AxisRule::FourDualSide, 0.0);
+    ASSERT_FALSE(any.cluster.empty());
+    // With a minimum above it: grown again from other voxels, until one is
+    // large enough, or the largest of them.
+    const double share = (static_cast<double>(any.cluster.size()) + 1.0) / regionVoxels;
+    const CutCandidate large =
+        findCutCandidate(cutter, cubifiers, 0.01, AxisRule::FourDualSide, share);
+    ASSERT_FALSE(large.cluster.empty());
+    EXPECT_GE(large.cluster.size(), any.cluster.size());
+
+    EXPECT_THROW(findCutCandidate(cutter, cubifiers, 0.01, AxisRule::FourDualSide, -0.1),
+                 std::invalid_argument);
+    EXPECT_THROW(findCutCandidate(cutter, cubifiers, 0.01, AxisRule::FourDualSide, 1.5),
+                 std::invalid_argument);
 }

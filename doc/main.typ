@@ -36,9 +36,17 @@ hexcentric <tet-mesh.vtk|.vtu> [cuts=0] [minVoxelsPerAxis=32] [outputPrefix=out]
 - `minVoxelsPerAxis`: voxels along the mesh's shortest axis. Voxels are cubes.
 - `outputPrefix`: every file is written as `<prefix>_*.vtu` or `<prefix>_*.pvd`.
   A `.pvd` collection keeps its parts in `<prefix>_<name>/<prefix>_<name>_<i>.vtu`.
+- If a cut leaves no valid primary regions (the run stops with an error in
+  capitals), the files of the last valid state are still written, and the
+  dual structure with the failing cut(s) applied anyway is written as
+  `<prefix>_failed_*` (voxels, dual and primary regions, cuts, nodes, edges,
+  skins; no parametric files).
 
-The first cut goes along X, Y and Z through the deepest voxel (@depth). Each
-automatic cut is then aimed at the largest cluster of low cut heuristic values
+The first cut goes along X, Y and Z through the center of the largest filled
+box. Each automatic cut then starts from the cluster of lowest smoothed scaled
+Jacobian where it crosses into a second dual region, and goes halfway to the
+furthest boundary along the cluster's longest axis other than the one
+separating the two dual regions, or the other one if that cut does not work
 (@next-cut).
 
 = Conventions <conventions>
@@ -123,13 +131,8 @@ that axis. `boundaryDepth` is the sum over the 3 axes. `boundaryManhattan` is
 the Manhattan distance to the nearest empty cell or the grid's edge (1 next to
 the boundary).
 
-The first cut goes along X, Y and Z through the voxel with the largest
-`boundaryManhattan` whose three cut
-planes leave filled voxels in all 8 octants around it, so that the cut can close
-a box of 8 dual regions (a mesh with a missing corner would otherwise be cut at
-that corner and give no primary region). If no voxel qualifies, the deepest
-voxel overall is used. Ties go to the largest `boundaryDepth`, then to the first voxel in grid order (i, then j,
-then k).
+These fields are no longer used by the first cut, which goes through the
+center of the largest filled box (see `algorithm.typ`).
 
 == Node target <node>
 
@@ -244,34 +247,44 @@ $ 2^(1/n) (u v w (1 - u)(1 - v)(1 - w))^(1 / (6 n)) $
 with $n = 10$ (`Cubifier::heuristicPower`). $s$ is 1 at the cube's center and
 0 on its sides; where $s = 0$, $h = +infinity$.
 
-= Next cut: `_next_cut.vtu` <next-cut>
+= Next cut: `_heuristic.vtu` and `_next_cut.vtu` <next-cut>
 
-Where the next automatic cut would go, as points.
+How the next automatic step is chosen (`algorithm.typ`, "Choosing the next
+cut"): the scaled Jacobian set to 1 on the primary regions' boundaries,
+smoothed, then a cluster grown from its lowest value until it reaches a
+second dual region; its barycenter projected onto the faces the two dual
+regions share (A); along its axes from the longest, except the normal of
+the plane separating the two dual regions, until a cut works, a cut halfway
+between A and the furthest boundary.
 
-+ Only the primary region holding the lowest `cutHeuristic` is looked at.
-+ Its hexahedra with a `cutHeuristic` in its lowest 1 % (the quantile of that
-  region's values only) are low.
-+ Low voxels of that region touching through faces form clusters; the
-  largest one wins.
-+ The cluster's voxel closest to its barycenter is the center voxel.
-+ The seed is the voxel holding the cluster's barycenter. Per axis, the cut
-  goes there if `canCut` allows it; otherwise through the nearest surface
-  voxel allowing it, found by walking the surface from the surface voxel
-  nearest to the barycenter (the axis is skipped if there is none).
-+ The cut is normal to the axis along which the cluster's
-  parametric barycenter (mean (u, v, w) of its hexahedra in the center voxel's
-  primary region) is furthest from the cube corner of the center voxel's dual
-  region, among the axes with a place to cut (the next one if that cut
-  fails).
+== `_heuristic.vtu`
+
+Every voxel, as a hexahedron. `NaN` where the voxel has no hexahedron (no
+primary region, or its Cubifier failed).
+
+#fields(
+  ([`voxelId`], [1], [Voxel id.]),
+  ([`primary`], [1], [Primary region index, or `-1`.]),
+  ([`scaledJacobian`], [1], [Scaled Jacobian of the voxel's hexahedron.]),
+  ([`boundedScaledJacobian`], [1], [The same, but `1` where a face neighbour is empty, outside the grid or in another primary region.]),
+  ([`smoothedScaledJacobian`], [1], [`boundedScaledJacobian` averaged over the 3 × 3 × 3 voxels around in the same region: weights 1 (center, faces), 0.5 (edges), 0.25 (corners).]),
+  ([`cluster`], [1], [`1` if the voxel is in the next cut's cluster.]),
+)
+
+== `_next_cut.vtu`
+
+Points.
 
 #fields(
   ([`role`], [1], [What the point is, see below.]),
+  ([`axis`], [1], [On the seeds and boundaries: the axis of that cut (@conventions); `-1` elsewhere.]),
 )
 
 #values(
-  ([`role = 0`], [Center voxel of the largest low cluster (center of the voxel).]),
-  ([`role = 1`], [Node of that voxel's dual region (a grid corner).]),
-  ([`role = 2`], [Where the cut goes along an allowed axis: one point per axis.]),
-  ([`role = 3`], [Barycenter of the cluster (may lie outside it).]),
-  ([`role = 4`], [A voxel of the cluster (one point per voxel).]),
+  ([`role = 0`], [The start: the voxel with the lowest `smoothedScaledJacobian`.]),
+  ([`role = 1`], [The seed of a cut: the cut goes between it and the next voxel along `axis`, halfway to the furthest boundary. One per axis, in the order tried (longest first, never the axis separating the two dual regions).]),
+  ([`role = 2`], [A voxel of the cluster (one point per voxel); the last one is in the second dual region.]),
+  ([`role = 3`], [The cluster's barycenter.]),
+  ([`role = 4`], [The barycenter projected onto the faces shared by the two dual regions.]),
+  ([`role = 5`], [Per axis, the furthest boundary from the projection (center of the face where the walk stops).]),
 )

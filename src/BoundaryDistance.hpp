@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <queue>
 #include <utility>
 #include <vector>
@@ -175,4 +176,82 @@ inline VoxelId deepestVoxel(const VoxelMesh &mesh) {
         }
       }
   return best != EMPTY_VOXEL ? best : fallback;
+}
+
+/// An axis-aligned box of grid cells [lo, hi).
+struct CellBox {
+  VoxelMesh::Index3 lo = VoxelMesh::Index3::Zero();
+  VoxelMesh::Index3 hi = VoxelMesh::Index3::Zero();
+
+  VoxelMesh::Index3 size() const { return hi - lo; }
+  VoxelMesh::Index volume() const { return size().prod(); }
+};
+
+/// The largest axis-aligned box whose cells are all filled (most cells; ties:
+/// the first found, by top layer k, then lowest i, highest i, then j). Empty
+/// for an empty mesh.
+///
+/// For each top layer k, height(i, j) is the number of filled cells in a
+/// column ending at k. For each range [i0, i1] of i, the box's height over j
+/// is the smallest height in the range, and the best range of j is the
+/// largest rectangle under that histogram (one pass with a stack).
+/// O(nx^2 ny nz).
+inline CellBox largestFilledBox(const VoxelMesh &mesh) {
+  using Index = VoxelMesh::Index;
+  using Index3 = VoxelMesh::Index3;
+  const Index nx = mesh.nx(), ny = mesh.ny(), nz = mesh.nz();
+  std::vector<Index> height(static_cast<std::size_t>(nx * ny), 0);
+  std::vector<Index> lowest(static_cast<std::size_t>(ny));
+  std::vector<Index> stack;
+  CellBox best;
+  Index bestVolume = 0;
+
+  for (Index k = 0; k < nz; ++k) {
+    for (Index j = 0; j < ny; ++j)
+      for (Index i = 0; i < nx; ++i) {
+        Index &h = height[static_cast<std::size_t>(i + nx * j)];
+        h = mesh.isEmpty(i, j, k) ? 0 : h + 1;
+      }
+    for (Index i0 = 0; i0 < nx; ++i0) {
+      std::fill(lowest.begin(), lowest.end(), std::numeric_limits<Index>::max());
+      for (Index i1 = i0; i1 < nx; ++i1) {
+        bool anyFilled = false;
+        for (Index j = 0; j < ny; ++j) {
+          Index &m = lowest[static_cast<std::size_t>(j)];
+          m = std::min(m, height[static_cast<std::size_t>(i1 + nx * j)]);
+          anyFilled |= m > 0;
+        }
+        if (!anyFilled)
+          break; // a wider range of i only gets lower
+        stack.clear();
+        for (Index j = 0; j <= ny; ++j) {
+          const Index h = j < ny ? lowest[static_cast<std::size_t>(j)] : 0;
+          while (!stack.empty() && lowest[static_cast<std::size_t>(stack.back())] >= h) {
+            const Index top = lowest[static_cast<std::size_t>(stack.back())];
+            stack.pop_back();
+            const Index left = stack.empty() ? 0 : stack.back() + 1;
+            const Index volume = top * (j - left) * (i1 - i0 + 1);
+            if (volume > bestVolume) {
+              bestVolume = volume;
+              best.lo = Index3(i0, left, k - top + 1);
+              best.hi = Index3(i1 + 1, j, k + 1);
+            }
+          }
+          stack.push_back(j);
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/// The voxel at the middle of largestFilledBox(): on each axis, the cell just
+/// before the box's middle plane (the middle cell for an odd size), so that a
+/// cut through it (VoxelMeshCutter::cut, between it and the next cell) splits
+/// the box in two halves. EMPTY_VOXEL for an empty mesh.
+inline VoxelId largestBoxCenter(const VoxelMesh &mesh) {
+  const CellBox box = largestFilledBox(mesh);
+  if (box.volume() == 0)
+    return EMPTY_VOXEL;
+  return mesh.id(VoxelMesh::Index3(box.lo + (box.size() - VoxelMesh::Index3::Ones()) / 2));
 }

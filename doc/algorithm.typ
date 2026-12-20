@@ -25,11 +25,11 @@ primary region. The meaning of each exported field is in `main.typ`.]
   columns: (auto, 1fr, auto),
   [Step], [What it does], [Where],
   [1. Voxelize], [Turn the tetrahedral mesh into a grid of cube voxels.], [@load],
-  [2. First cut], [Cut along X, Y and Z through the deepest voxel: 8 dual regions, 1 primary region.], [@first],
+  [2. First cut], [Cut along X, Y and Z through the center of the largest filled box: 8 dual regions, 1 primary region.], [@first],
   [3. Cut], [Split dual regions along a plane; update adjacency and visibility.], [@cut],
   [4. Primary regions], [Group dual regions into boxes; give each dual region a node; join nodes by edge paths; label skin quads by box side.], [@primary],
   [5. Parametrize], [Map every primary region onto the unit cube (harmonic map); measure its quality.], [@cubifier],
-  [6. Choose next cut], [Find where the parametrizations are worst and cut there.], [@next],
+  [6. Choose next cut], [Grow a cluster from the lowest smoothed scaled Jacobian until it reaches a second dual region; cut halfway between where the two dual regions meet and the furthest boundary, longest axis first, never across the plane separating them.], [@next],
   [7. Repeat], [Steps 3 to 6, `cuts` times.], [@loop],
   [8. Export], [Write everything as `.vtu` / `.pvd`.], [@export],
 )
@@ -65,27 +65,25 @@ primary region. The meaning of each exported field is in `main.typ`.]
   (barycentric coordinates $>= -10^(-9)$, so shared faces leave no gaps).
 
 = First cut <first>
-#code("src/BoundaryDistance.hpp, src/main.cpp")
+#code("src/BoundaryDistance.hpp: largestFilledBox, largestBoxCenter; src/main.cpp")
 
-+ *Boundary distances*: for each voxel and each of the 6 directions, the number
-  of filled voxels in a straight line before an empty cell or the grid's edge
-  (one sweep per direction).
-+ *Depth*: on each axis, $min(d_-, d_+) + 1$; the depth is the sum over the 3
-  axes. A deep voxel is central along every axis.
-+ *Manhattan distance*: the L1 distance to the nearest empty cell or the grid's
-  edge (1 next to the boundary), by a breadth-first search from the boundary
-  voxels. Unlike the depth (only used to break ties), it sees
-  boundaries off the axes, such as a missing corner next to the voxel.
-+ *Octant check*: three planes cutting just after voxel (i, j, k) split the grid
-  into 8 octants. With a 3D prefix sum of filled cells, each octant's voxel
-  count is known in constant time. Only voxels leaving *every* octant
-  non-empty qualify: otherwise the first cut could not close a box (e.g. a
-  mesh with a missing corner, cut at that corner).
-+ The first-cut voxel is the qualifying voxel with the largest Manhattan
-  distance (ties: the largest depth, then first in grid order, i, then j,
-  then k); if none qualifies, the deepest voxel overall.
++ *Largest filled box*: the axis-aligned box of cells, all filled, with the
+  most cells. For each top layer $k$, $h(i, j)$ is the number of filled cells
+  in the column ending at $k$. For each range $[i_0, i_1]$, the height over
+  $j$ is the smallest $h$ in the range, and the best range of $j$ is the
+  largest rectangle under that histogram (one pass with a stack). The volume
+  is that rectangle times $i_1 - i_0 + 1$; $O(n_x^2 n_y n_z)$. Ties: the first
+  found ($k$, then $i_0$, $i_1$, then $j$).
++ *Center*: on each axis, the cell just before the box's middle plane (the
+  middle cell for an odd size): $l o + (s - 1) \/ 2$, $s$ the box's size. A cut
+  through it (between it and the next cell) splits the box in two halves.
 + Cut along X, Y and Z through it, as one validated transaction (@valid): the
-  3 cuts are kept together only if they give a valid dual structure.
+  3 cuts are kept together only if they give a valid dual structure. The box
+  being filled, the 8 octants around the center all hold voxels.
+
+The previous choice, the deepest voxel (`deepestVoxel`: largest Manhattan
+distance to the boundary among voxels leaving all 8 octants filled), is still
+in `BoundaryDistance.hpp` but no longer used.
 
 = Cutting <cut>
 #code("VoxelMeshCutter::cut")
@@ -178,11 +176,10 @@ For each dual region:
   through the middle of its bounding box, and the node touches every piece.
   Fallbacks: without the middle-plane condition, then the closest corner (the
   node check below reports it).
-  Unless the region is *inner* (a parent and a child on every axis), only
-  corners on the open surface (one of the 8 cells around is empty or outside
-  the grid) are candidates for the first two choices; if its node still ends
-  up off the open surface, the primary regions fail, so `cutValid` rejects the
-  cut.
+  Unless the region is *inner* (a parent and a child on every axis), corners
+  on the open surface (one of the 8 cells around is empty or outside the
+  grid) come first: the two choices are tried on the open surface, then
+  anywhere, before the closest corner.
 
 == Boxes
 
@@ -245,10 +242,20 @@ the box's voxels. Otherwise: error.
   not all (1 to 3) of the 4 voxels around the grid edge. For an inner edge,
   that is the line where its 4 primary regions meet; on a face, where 2 meet;
   on the surface, the region's own boundary.
-+ *Open surface*: unless 4 primary regions share the edge, each grid edge must
-  also touch an empty cell (or the grid's edge): the path runs on the mesh's
-  open surface. An edge between 4 regions cannot (each owns one of the 4
-  cells), and every edge to an inner node (below) is one.
++ *Inside or on the surface*: each dual region has, per axis, a normal: $-1$
+  with only children on that axis, $+1$ with only parents, $0$ with both. When
+  both nodes have a $0$ normal on the two axes other than the edge's, the path
+  may go through the inside of the mesh (still where its primary regions
+  meet). Otherwise it must stay on the open surface: every grid edge touches
+  an empty cell (or the grid's edge).
++ *Surface sheets*: on the surface, the path is searched over (corner, sheet)
+  states. Around a corner, the filled cells among the 8 are grouped by shared
+  faces, and so are the empty ones; a filled group touching an empty group
+  across a face is a sheet. Each face around a grid edge belongs to one sheet
+  at both of its corners, and the path follows faces from sheet to sheet, so
+  it cannot jump between two pieces of surface that only touch at a corner
+  (all 8 cells filled but two diagonally opposite ones, or the other way
+  round) or along a grid edge.
 + *Cost*: 1 per grid edge, or $1 - b$ along a sharp edge of the mesh's surface
   (1 or 3 of the 4 cells around it filled), $b = 0.05$ by default
   (`sharpEdgeBonus`). Among paths of about the same length, the one following
@@ -310,89 +317,76 @@ Per hexahedron:
 
 == Cut heuristic
 
-$ h = N_"mesh" / N_"region" dot ("scaledJacobian" + min "normalizedDistortion") / s $
-
-with $N_"mesh"$ and $N_"region"$ the voxel counts of the mesh and of the
-primary region (smaller regions get larger values, so larger regions are cut
-first), and $s$ the minimum over the hexahedron's 8 nodes of
-$2^(1/n) (u v w (1 - u)(1 - v)(1 - w))^(1 / (6 n))$, $n = 10$. $s$ is 1 at the
-cube's center and 0 on its sides ($h = +infinity$ there). Lower is a better
-place to cut.
+The old per-hexahedron `cutHeuristic` (scaled Jacobian plus normalized
+distortion over a center scaling) is still computed and exported with the
+parametrization, but the next cut no longer uses it: see @next.
 
 = Choosing the next cut <next>
-#code("src/CutFinder.cpp")
+#code("src/CutPlanner.cpp")
 
-+ *Primary region*: the one holding the lowest finite heuristic. The rest
-  only looks at it.
-+ *Low hexahedra*: those of that region with a finite heuristic in its lowest
-  `quantile` (1 % by default), the quantile taken over that region's values
-  only.
-+ *Clusters*: low voxels connected through faces, inside that region. The
-  largest cluster wins (ties: the one holding the lowest voxel id), so the
-  whole cluster is in one primary region.
-+ *Center voxel*: the cluster's voxel closest to its barycenter (the
-  barycenter itself may lie outside the cluster).
-+ *Node*: the node of the center voxel's dual region.
-+ *Seed*: the voxel holding the cluster's barycenter; none if the
-  barycenter is on an empty cell or outside the grid.
-+ *Axis seeds*: per axis $a$, where to cut. The seed if `canCut` allows $a$
-  there. Otherwise, start from the *surface voxel* (one with a missing face
-  neighbour) nearest to the barycenter, and walk the surface ring by ring
-  through any touching surface voxel (faces, edges or corners): the first ring
-  holding a voxel where `canCut` allows $a$ gives the axis seed, the one of
-  them nearest to the barycenter (ties: lowest voxel id). None if the walk
-  finds no such voxel.
-+ *Stretch*: for each hexahedron of the cluster, $J = partial (u, v, w) \/ partial x$
-  at its center; column $a$ is how far the parametric position moves per unit
-  of world distance along axis $a$. The stretch of axis $a$ is the mean of the
-  length of that column over the cluster (lengths are averaged, not matrices,
-  so opposite orientations cannot cancel).
-+ *Axes*: those with an axis seed, ordered by an `AxisRule`:
-  - `ClusterThinnest`: by increasing size of the cluster's bounding
-    box (in voxels), so the cut plane contains the cluster's two longest
-    directions: a band of bad hexahedra lies in the cut plane.
-  - `CenterDistance`: by decreasing $|"center"_(u v w) - 0.5|$, the
-    center voxel's $(u, v, w)$ being the mean of its hexahedron's nodes: the
-    axis along which it is furthest from the middle of its primary region's
-    cube first.
-  - `Distortion`: by increasing stretch, the axis along which the cluster is
-    most squeezed (much world space mapped to little parametric space) first.
-    A cut normal to it adds a box boundary across it, so each side maps to a
-    whole cube again.
-  - `Span` (default): with the two walks of `Reach` on each axis, their
-    sum, the length of the straight run through the center voxel between
-    cuts or boundaries. If either walk is 0 the center voxel touches a cut
-    face (or the boundary) normal to the axis: the barycenter lies on that
-    cut, and the span is 0. Axes go by decreasing span, so the cut is normal to
-    the axis along which the center voxel's run is the longest.
-  - `Reach`: from the center voxel, walk voxel by voxel along
-    $-a$ and $+a$ until a cut face or the mesh's boundary (as the depth does
-    for the first cuts, but cut faces stop the walk too). The reach of axis
-    $a$ is the longer of the two walks; axes go by decreasing reach, so the
-    cut is normal to the direction in which the cluster's region extends the
-    furthest.
-  - `ParametricSeparation`: by decreasing
-  $|"node"_(u v w) - "cluster"_(u v w)|$. The cluster's $(u, v, w)$ is its
-  parametric barycenter: the mean of the centers of its hexahedra (each the
-  mean of its nodes), all in the center voxel's primary region. The node's
-  $(u, v, w)$ is the corner of that cube given to the center voxel's dual
-  region. The first axis is the one separating them most.
++ *Scaled Jacobian*: per voxel, the `scaledJacobian` of its hexahedron
+  (@cubifier). Voxels without one (no primary region, or a failed Cubifier)
+  take no part.
++ *Boundary set to 1*: a voxel with a face neighbour that is empty, outside
+  the grid or in another primary region gets 1 (`boundedScaledJacobian`).
+  There the skin's staircases make the scaled Jacobian 0 whatever the
+  parametrization, which would otherwise always win.
++ *Smoothing*: each voxel gets the weighted average of
+  `boundedScaledJacobian` over the $3 times 3 times 3$ voxels around it, those
+  in the same primary region only, divided by the sum of the weights used. The
+  2D stencil
+  $ mat(0.5, 1, 0.5; 1, 1, 1; 0.5, 1, 0.5) $
+  in 3D: weight 1 for the voxel and its 6 face neighbours, halved for each
+  further nonzero offset: 0.5 for the 12 edge neighbours, 0.25 for the 8
+  corner neighbours.
++ *Start*: the voxel with the lowest smoothed value over all primary regions
+  (ties: lowest voxel id).
++ *Cluster*: grown from it through faces, inside its primary region, always
+  adding the neighbour with the lowest smoothed value, until it reaches a
+  second dual region: the first voxel of another dual region is the last one
+  added. If the region is used up first, there is no cut.
++ *A*: the cluster's barycenter (mean of its voxel centers) projected onto
+  the plane separating the two dual regions: the nearest center of a face
+  between a voxel of the start's dual region and a voxel of the second, so
+  that A lies where they actually meet. That face's normal is the
+  *separating axis*.
++ *Axes*: by decreasing size of the cluster's bounding box $[l o, h i)$
+  (ties: X, Y, Z), without the separating axis: 2 axes.
++ *Furthest boundary*: per axis, walk from A's voxel (the face's voxel on
+  the start's side) voxel by voxel along $+a$ and along $-a$, through
+  still-linked voxels: the mesh's surface or a cutting plane stops the walk.
+  The boundary is the face where it stops; the furthest one from A wins
+  (ties: $+a$).
++ *Cut*: normal to the axis, on the grid plane nearest to halfway between A
+  and that boundary (on a tie, the plane nearer A),
+  kept on a link of the walk so that there is something to cut. An axis whose
+  two walks cross no link is left out. `canCut` is not checked.
++ *Fallback*: the 2 axes are tried in order (longest first) with `cutValid`;
+  the furthest boundary and the cut are worked out again for the second.
+  A cut that does not work, a `CutError` or a `NoPrimaryRegionError` (no
+  primary region can be built after it), is undone, and the next axis is
+  tried. If none works: stop, with the `NoPrimaryRegionError` if there was
+  one (the failure outputs then show the first cut that gave it).
 
-  The seed is chosen before the axes; an axis with no axis seed is skipped
-  even if it ranks first.
+On the bunny (5 steps), steps 1 to 4 cut (12 primary regions; steps 1 and 3
+fall back to their second axis). In step 5 both axes leave an edge with no
+path on the open surface between its 2 primary regions, and the run stops.
+
+The previous finder (`CutFinder`, with its `AxisRule`s) is still in the code
+and its tests, but the executable no longer uses it.
 
 = The loop <loop>
 #code("src/main.cpp")
 
 + First cut (@first); parametrize every primary region (@cubifier).
 + Repeat `cuts` times:
-  + choose the next cut (@next); no candidate (no primary region, or only
-    infinite heuristics): stop;
-  + try its axes in order with `cutValid` (@valid), keeping the first cut that
-    succeeds and leaves a valid dual structure; none: stop;
+  + compute the heuristic and plan the next cut (@next); no voxel with a
+    heuristic, or no second dual region reached: stop;
+  + try its axes in order with `cutValid` (@valid), keeping the first cut
+    that works; none: stop;
   + the cut rebuilds the primary regions (@primary); parametrize them again.
 + A Cubifier that fails on a region is reported; that region is left out of
-  the parametric outputs and of the next cut's search.
+  the parametric outputs and of the heuristic.
 
 = Export <export>
 #code("src/Export.cpp")
@@ -400,8 +394,8 @@ place to cut.
 Everything is written as `.vtu` (or `.pvd` collections of `.vtu`): voxels with
 all per-voxel fields, dual and primary regions, cut surfaces, nodes, edge
 paths, primary skins with their sides, the parametric space (cubes laid out by
-region coordinates, and the same hexahedra in world space), and the next cut
-candidate. See `main.typ` for every field and value.
+region coordinates, and the same hexahedra in world space), the heuristic per
+voxel and the next cuts. See `main.typ` for every field and value.
 
 = Known limitations
 

@@ -2,6 +2,7 @@
 
 #include "Cubifier.hpp"
 #include "CutFinder.hpp"
+#include "CutPlanner.hpp"
 #include "VoxelMeshCutter.hpp"
 
 #include <string>
@@ -24,3 +25,14 @@ std::vector<std::string> exportParametric(const std::vector<Cubifier>& cubifiers
 /// the dual node (1), the seed (2), the barycenter (3) and the cluster's voxels (4).
 std::vector<std::string> exportCutCandidate(const VoxelMesh& mesh, const CutCandidate& candidate,
                                             const std::string& prefix);
+
+/// _heuristic.vtu: every voxel, with its primary region and each step of the
+/// cut heuristic (scaledJacobian, boundedScaledJacobian, smoothedScaledJacobian;
+/// NaN without a hexahedron) and whether it is in the plan's cluster.
+/// _next_cut.vtu: points with a "role" field: the start voxel (0), the cut's
+/// seed (1), the cluster's voxels (2), its barycenter (3) and the barycenter
+/// projected onto the two dual regions' shared faces (4) and, per axis, the
+/// furthest boundary from it (5); and, on the seeds and boundaries, the cut
+/// "axis" (-1 elsewhere), one per axis in the order tried.
+std::vector<std::string> exportCutPlan(const VoxelMesh& mesh, const CutHeuristic& heuristic,
+                                       const CutPlan& plan, const std::string& prefix);

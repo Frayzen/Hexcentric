@@ -1,5 +1,5 @@
 #include "BoundaryDistance.hpp"
-#include "CutFinder.hpp"
+#include "CutPlanner.hpp"
 #include "Export.hpp"
 #include "VoxelMeshCutter.hpp"
 #include "VoxelMeshLoader.hpp"
@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,9 +24,9 @@ void printUsage(const char *program) {
   std::cerr << "Usage: " << program
             << " <tet-mesh.vtk|.vtu> [cuts=0] [minVoxelsPerAxis=32] "
                "[outputPrefix=out]\n"
-            << "  cuts: automatic cuts after the first one (along X, Y and Z "
-               "through\n"
-            << "        the deepest voxel)\n"
+            << "  cuts: automatic steps after the first cut (along X, Y and Z through\n"
+            << "        the center of the largest filled box); each step cuts near the\n"
+            << "        cluster of lowest smoothed scaled Jacobian, longest axis first\n"
             << "Writes <outputPrefix>_*.vtu / .pvd (see Export.hpp)\n";
 }
 
@@ -80,69 +81,89 @@ std::vector<Cubifier> cubify(const VoxelMeshCutter &cutter, bool verbose) {
   return cubifiers;
 }
 
-/// Along X, Y and Z through the deepest voxel, as one valid transaction.
-void makeFirstCut(VoxelMeshCutter &cutter) {
-  const VoxelId center = deepestVoxel(cutter.mesh());
-  std::cout << "First cut through voxel " << formatCell(cutter.mesh().position(center)) << "\n";
+using Attempt = std::vector<VoxelMeshCutter::PlannedCut>;
+
+/// Along X, Y and Z through the center of the largest filled box, as one
+/// valid transaction. `attempt` is set to the cuts tried.
+void makeFirstCut(VoxelMeshCutter &cutter, Attempt &attempt) {
+  const VoxelMesh &mesh = cutter.mesh();
+  const CellBox box = largestFilledBox(mesh);
+  const VoxelId center = largestBoxCenter(mesh);
+  std::cout << "Largest filled box: cells " << formatCell(box.lo) << " to " << formatCell(box.hi)
+            << " (" << box.volume() << " voxels)\n"
+            << "First cut through voxel " << formatCell(mesh.position(center)) << "\n";
+  attempt = {{center, Axis::X}, {center, Axis::Y}, {center, Axis::Z}};
   try {
-    cutter.cutValid({{center, Axis::X}, {center, Axis::Y}, {center, Axis::Z}});
+    cutter.cutValid(attempt);
   } catch (const CutError &e) {
     std::cerr << "First cut rejected: " << e.what() << "\n";
   }
   printSummary(cutter);
 }
 
-void printCandidate(int cut, const VoxelMesh &mesh, const CutCandidate &candidate) {
-  std::cout << "Cut " << cut << ": cluster of " << candidate.cluster.size()
-            << " voxels (heuristic <= " << candidate.threshold << "), center voxel "
-            << formatCell(mesh.position(candidate.worst)) << ", node " << formatCell(candidate.node)
-            << ", seed "
-            << (candidate.seed == EMPTY_VOXEL ? std::string("none (barycenter not on a voxel)")
-                                              : formatCell(mesh.position(candidate.seed)))
-            << ", uvw "
-            << candidate.worstUvw.transpose() << ", cluster uvw "
-            << candidate.clusterUvw.transpose() << " -> node uvw " << candidate.nodeUvw.transpose()
-            << ", cluster bbox " << candidate.clusterSize.transpose() << ", stretch "
-            << candidate.stretch.transpose() << ", reach " << candidate.maxReach.transpose()
-            << ", span " << candidate.sumReach.transpose();
+void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heuristic,
+               const CutPlan &plan) {
+  const VoxelMesh &mesh = cutter.mesh();
+  std::cout << "Step " << step << ": lowest smoothed scaled Jacobian "
+            << heuristic.smoothed[plan.start] << " at voxel "
+            << formatCell(mesh.position(plan.start)) << " (primary region " << plan.primary
+            << "), cluster of " << plan.cluster.size() << " / " << plan.regionVoxels
+            << " voxels, bbox " << formatCell(plan.lo) << " to " << formatCell(plan.hi)
+            << ", barycenter " << plan.barycenter.transpose() << "\n";
+  if (plan.otherDual) {
+    std::cout << "  reached a second dual region, separated along "
+              << axisName(plan.separatingAxis) << "; A = " << plan.projection.transpose()
+              << "; axes to try (longest first):";
+    for (const Axis axis : plan.axes)
+      std::cout << " " << axisName(axis);
+    std::cout << "\n";
+  }
 }
 
-/// Tries the candidate's axes in order, keeping the first valid cut.
-bool cutAlongFirstValidAxis(VoxelMeshCutter &cutter, const CutCandidate &candidate) {
-  std::cout << "\n  axes to try:";
-  for (const Axis axis : candidate.axes) {
-    std::cout << " " << axisName(axis);
-    const VoxelId axisSeed = candidate.axisSeeds[axisIndex(axis)];
-    if (axisSeed != candidate.seed)
-      std::cout << " (at " << formatCell(cutter.mesh().position(axisSeed)) << ", on the surface)";
-  }
-  for (const Axis axis : allAxes)
-    if (std::find(candidate.axes.begin(), candidate.axes.end(), axis) == candidate.axes.end())
-      std::cout << " (" << axisName(axis) << ": no allowed voxel found)";
-  std::cout << "\n";
-  for (const Axis axis : candidate.axes) {
-    try {
-      cutter.cutValid(candidate.axisSeeds[axisIndex(axis)], axis);
-      std::cout << "  " << axisName(axis) << ": cut\n";
-      return true;
-    } catch (const CutError &e) {
-      std::cout << "  " << axisName(axis) << ": REJECTED, " << e.what() << "\n";
-    }
-  }
-  std::cout << "  " << (candidate.axes.empty() ? "no allowed axis" : "no axis worked")
-            << ", stopping\n";
-  return false;
-}
-
-/// Returns false when no cut could be made.
-bool makeAutomaticCut(int cut, VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers) {
-  const CutCandidate candidate = findCutCandidate(cutter, cubifiers);
-  if (candidate.hex < 0) {
-    std::cout << "Cut " << cut << ": no candidate, stopping\n";
+/// Plans and makes the next cut, validated. Returns false when no cut could
+/// be made.
+bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
+                       Attempt &attempt) {
+  const CutHeuristic heuristic = computeCutHeuristic(cutter, cubifiers);
+  const CutPlan plan = planNextCut(cutter, heuristic);
+  if (plan.start == EMPTY_VOXEL) {
+    std::cout << "Step " << step << ": no heuristic, stopping\n";
     return false;
   }
-  printCandidate(cut, cutter.mesh(), candidate);
-  return cutAlongFirstValidAxis(cutter, candidate);
+  printPlan(step, cutter, heuristic, plan);
+  if (plan.cuts.empty()) {
+    std::cout << "  the cluster reached no second dual region, or no axis has a link to cut: "
+                 "stopping\n";
+    return false;
+  }
+  // Each axis in turn; a cut that fails is undone by cutValid. If every axis
+  // fails and some failed for want of primary regions, that error stops the
+  // run (with `attempt` set to its cut, for the failure outputs).
+  std::optional<NoPrimaryRegionError> noPrimary;
+  for (const CutPlan::AxisCut &axisCut : plan.cuts) {
+    const VoxelMeshCutter::PlannedCut &cut = axisCut.cut;
+    std::cout << "  along " << axisName(cut.axis) << ": furthest boundary on the "
+              << (axisCut.direction > 0 ? "+" : "-") << " side, " << axisCut.reach
+              << " voxels away; cut after voxel " << formatCell(cutter.mesh().position(cut.seed))
+              << (cutter.canCut(cut.seed, cut.axis) ? "" : " (canCut: no)") << ": ";
+    try {
+      cutter.cutValid(cut.seed, cut.axis);
+      std::cout << "cut\n";
+      return true;
+    } catch (const CutError &e) {
+      std::cout << "REJECTED, " << e.what() << "\n";
+    } catch (const NoPrimaryRegionError &e) {
+      std::cout << "REJECTED, " << e.what() << "\n";
+      if (!noPrimary) {
+        noPrimary = e;
+        attempt = {cut};
+      }
+    }
+  }
+  if (noPrimary)
+    throw *noPrimary;
+  std::cout << "  no axis worked, stopping\n";
+  return false;
 }
 
 void printWritten(const std::vector<std::string> &files) {
@@ -152,11 +173,28 @@ void printWritten(const std::vector<std::string> &files) {
 
 void writeOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
                   const std::string &prefix) {
-  const CutCandidate next = findCutCandidate(cutter, cubifiers);
-  if (next.hex >= 0)
-    printWritten(exportCutCandidate(cutter.mesh(), next, prefix));
+  const CutHeuristic heuristic = computeCutHeuristic(cutter, cubifiers);
+  printWritten(exportCutPlan(cutter.mesh(), heuristic, planNextCut(cutter, heuristic), prefix));
   printWritten(exportAll(cutter, prefix));
   printWritten(exportParametric(cubifiers, prefix));
+}
+
+/// After a NoPrimaryRegionError: the outputs of the last valid state (which
+/// cutValid restored), then, under `prefix`_failed, the dual structure with
+/// the failing cuts applied anyway (no primary regions, so no parametric
+/// output).
+void writeFailureOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
+                         const Attempt &failed, const std::string &prefix) {
+  writeOutputs(cutter, cubifiers, prefix);
+  for (const VoxelMeshCutter::PlannedCut &planned : failed) {
+    try {
+      cutter.cut(planned.seed, planned.axis);
+    } catch (const CutError &e) {
+      std::cerr << "Failed state: " << e.what() << "\n";
+    }
+  }
+  printSummary(cutter);
+  printWritten(exportAll(cutter, prefix + "_failed"));
 }
 
 } // namespace
@@ -174,14 +212,21 @@ int main(int argc, char **argv) {
               << mesh.nz() << " grid, " << mesh.voxelCount() << " voxels\n";
 
     VoxelMeshCutter cutter(mesh);
-    makeFirstCut(cutter);
-
-    std::vector<Cubifier> cubifiers = cubify(cutter, args.automaticCuts == 0);
-    for (int cut = 1; cut <= args.automaticCuts; ++cut) {
-      if (!makeAutomaticCut(cut, cutter, cubifiers))
-        break;
-      printSummary(cutter);
-      cubifiers = cubify(cutter, cut == args.automaticCuts);
+    std::vector<Cubifier> cubifiers;
+    Attempt attempt;
+    try {
+      makeFirstCut(cutter, attempt);
+      cubifiers = cubify(cutter, args.automaticCuts == 0);
+      for (int step = 1; step <= args.automaticCuts; ++step) {
+        if (!makeAutomaticStep(step, cutter, cubifiers, attempt))
+          break;
+        printSummary(cutter);
+        cubifiers = cubify(cutter, step == args.automaticCuts);
+      }
+    } catch (const NoPrimaryRegionError &e) {
+      std::cerr << "Error: " << e.what() << "\n";
+      writeFailureOutputs(cutter, cubifiers, attempt, args.outputPrefix);
+      return 1;
     }
 
     writeOutputs(cutter, cubifiers, args.outputPrefix);

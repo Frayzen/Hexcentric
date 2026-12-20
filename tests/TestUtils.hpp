@@ -261,42 +261,30 @@ inline ::testing::AssertionResult primaryInvariants(const VoxelMeshCutter& cutte
                    << "primary " << p << " skin uses " << sides.size() << " sides";
     }
 
-    // Nodes stay on the open surface, except those of inner dual regions (a
-    // parent and a child on every axis); edge paths too, except between 4
-    // primary regions.
-    auto isInner = [&](const MeshRegion& dual) {
-        const auto info = cutter.dualInfo(dual);
-        for (int a = 0; a < 3; ++a)
-            if (info.parents[a].empty() || info.children[a].empty())
-                return false;
-        return true;
-    };
-    auto cornerOnOpenSurface = [&](const Index3& corner) {
-        int around = 0;
-        mesh.forEachVoxelAroundCorner(corner, [&](VoxelId, int) { ++around; });
-        return around < 8;
-    };
-    auto gridEdgeOnOpenSurface = [&](const Index3& a, const Index3& b) {
+    // Edge paths lie where all the primary regions sharing them meet: each
+    // owns some, but not all, of the 4 cells around every grid edge.
+    const VoxelField<std::int32_t> primaryOf = cutter.primaryRegionField();
+    auto onBoundaryBetween = [&](const Index3& a, const Index3& b, const std::vector<int>& sharing) {
         int axis = 0;
         while (a[axis] == b[axis])
             ++axis;
-        for (const Index3& cell : VoxelMesh::cellsAroundEdge(a.min(b), axisFromIndex(axis)))
-            if (mesh.voxelAt(cell) == EMPTY_VOXEL)
-                return true;
-        return false;
+        const auto cells = VoxelMesh::cellsAroundEdge(a.min(b), axisFromIndex(axis));
+        for (const int primary : sharing)
+        {
+            int owned = 0;
+            for (const Index3& cell : cells)
+                owned += mesh.voxelAt(cell) != EMPTY_VOXEL && primaryOf(cell) == primary;
+            if (owned == 0 || owned == 4)
+                return false;
+        }
+        return true;
     };
-    for (const auto& p : primaries)
-        for (const MeshRegion* d : p.duals)
-            if (!isInner(*d) && !cornerOnOpenSurface(cutter.node(*d)))
-                return ::testing::AssertionFailure() << "a node of a non-inner dual region is not on the open surface";
     for (const auto& e : cutter.primaryEdges())
-    {
-        if (e.primaries.size() == 4)
-            continue;
         for (std::size_t i = 0; i + 1 < e.path.size(); ++i)
-            if (!gridEdgeOnOpenSurface(mesh.cornerFromIndex(e.path[i]), mesh.cornerFromIndex(e.path[i + 1])))
-                return ::testing::AssertionFailure() << "an edge path of fewer than 4 primary regions leaves the open surface";
-    }
+            if (!onBoundaryBetween(mesh.cornerFromIndex(e.path[i]), mesh.cornerFromIndex(e.path[i + 1]),
+                                   e.primaries))
+                return ::testing::AssertionFailure()
+                       << "an edge path leaves the boundary between its primary regions";
 
     // Edge paths: from node to node, one grid step at a time.
     for (const auto& e : cutter.primaryEdges())

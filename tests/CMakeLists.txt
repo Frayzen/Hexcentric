@@ -17,6 +17,7 @@ add_executable(hexcentric_unit_tests
   unit/LoaderTest.cpp
   unit/ExportTest.cpp
   unit/CubifierTest.cpp
+  unit/CutPlannerTest.cpp
 )
 target_include_directories(hexcentric_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(hexcentric_unit_tests PRIVATE hexcentric_core GTest::gtest_main)

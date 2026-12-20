@@ -41,6 +41,7 @@ add_library(hexcentric_core STATIC
   src/Export.cpp
   src/Cubifier.cpp
   src/CutFinder.cpp
+  src/CutPlanner.cpp
 )
 target_include_directories(hexcentric_core PUBLIC src)
 target_link_libraries(hexcentric_core PUBLIC

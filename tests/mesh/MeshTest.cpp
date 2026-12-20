@@ -53,12 +53,12 @@ std::string testName(const ::testing::TestParamInfo<std::string>& info)
     return name;
 }
 
-/// Cuts through the deepest voxel (deepestVoxel) along each axis. Failed cuts must leave the
+/// Cuts through the center of the largest filled box (largestBoxCenter) along each axis. Failed cuts must leave the
 /// cutter unchanged; returns how many succeeded.
 int centralCuts(VoxelMeshCutter& cutter)
 {
     // Same first cut as the executable.
-    const VoxelId center = deepestVoxel(cutter.mesh());
+    const VoxelId center = largestBoxCenter(cutter.mesh());
     int done = 0;
     for (const Axis axis : {Axis::X, Axis::Y, Axis::Z})
     {

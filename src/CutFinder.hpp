@@ -8,6 +8,12 @@
 
 /// How findCutCandidate() orders the axes to cut along.
 enum class AxisRule {
+  /// The cluster grows from the lowest heuristic until it touches the 4 dual
+  /// regions of one side of its box; the only axis is the one normal to
+  /// that side. A cluster with fewer than `minClusterShare` of its primary
+  /// region's voxels is dropped and grown again from the next lowest voxel
+  /// outside the clusters tried. Ignores the quantile.
+  FourDualSide,
   ClusterThinnest,      ///< smallest side of the cluster's bounding box first
   CenterDistance,       ///< largest |worstUvw - 0.5| first
   Distortion,           ///< smallest stretch (most squeezed) first
@@ -23,11 +29,13 @@ enum class AxisRule {
 struct CutCandidate {
   /// The quantile of the finite heuristics of the cluster's primary region
   /// (the one holding the lowest heuristic): its hexahedra at or below it
-  /// are "low".
+  /// are "low". With AxisRule::FourDualSide, the largest heuristic of the
+  /// grown cluster.
   double threshold = 0.0;
   /// The largest face-connected cluster of low voxels of that primary
-  /// region (ties: the one holding the lowest voxel id), its bounding box
-  /// size and barycenter.
+  /// region (ties: the one holding the lowest voxel id), or with
+  /// AxisRule::FourDualSide the grown cluster; its bounding box size and
+  /// barycenter.
   std::vector<VoxelId> cluster;
   VoxelMesh::Index3 clusterSize = VoxelMesh::Index3::Zero();
   VoxelMesh::Vec3 barycenter = VoxelMesh::Vec3::Zero();
@@ -73,12 +81,15 @@ struct CutCandidate {
   /// either step is 0, `worst` then lying on a cut (or the boundary).
   VoxelMesh::Index3 sumReach = VoxelMesh::Index3::Zero();
   /// Axes with an axis seed, best first by the AxisRule; ties keep X, Y, Z
-  /// order.
+  /// order. With AxisRule::FourDualSide, only the axis normal to the side
+  /// the grown cluster reached (none if it reached none).
   std::vector<Axis> axes;
 };
 
 /// Returns a candidate with hex == -1 if no hexahedron has a finite
-/// heuristic. Throws std::invalid_argument if `quantile` is not in [0, 1].
+/// heuristic. Throws std::invalid_argument if `quantile` or `minClusterShare`
+/// is not in [0, 1]. `minClusterShare` is only used by AxisRule::FourDualSide.
 /// The cubifiers must come from `cutter`'s current primary regions.
 CutCandidate findCutCandidate(const VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
-                              double quantile = 0.01, AxisRule rule = AxisRule::ClusterThinnest);
+                              double quantile = 0.01, AxisRule rule = AxisRule::FourDualSide,
+                              double minClusterShare = 0.05);
