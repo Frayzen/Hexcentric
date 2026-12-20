@@ -135,6 +135,10 @@ TEST(Cubifier, BoxMapsLinearly)
     for (const auto& d : c.normalizedDistortions())
         for (const double x : d)
             EXPECT_NEAR(x, 1.0, 1e-9);
+    // Each hexahedron is a cube in parametric space: det(J) is constant,
+    // its volume over the reference's, so the distortion is 1.
+    for (const double d : c.hexDistortions())
+        EXPECT_NEAR(d, 1.0, 1e-9);
 }
 
 TEST(Cubifier, EachOfEightBoxesMapsLinearly)
@@ -218,12 +222,12 @@ TEST(Cubifier, ExportParametric)
     cutter.computePrimaryRegions();
     std::vector<Cubifier> cubifiers;
     cubifiers.emplace_back(cutter, 0);
-    const auto files = exportParametric(cubifiers, dir.file("out"));
-    ASSERT_EQ(files.size(), 2u);
+    const auto files = exportParametric(cubifiers, computeCutHeuristic(cutter, cubifiers), dir.file("out"));
+    ASSERT_EQ(files.size(), 1u);
     for (const auto& f : files)
         EXPECT_TRUE(std::filesystem::exists(f)) << f;
     EXPECT_TRUE(std::filesystem::exists(dir.file("out_parametric/out_parametric_0.vtu")));
-    EXPECT_TRUE(std::filesystem::exists(dir.file("out_mapping/out_mapping_0.vtu")));
+    EXPECT_FALSE(std::filesystem::exists(dir.file("out_mapping.pvd")));
 }
 
 TEST(CutFinder, AxesFollowParametricSeparation)

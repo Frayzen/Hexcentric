@@ -279,26 +279,47 @@ std::string VoxelMeshCutter::dualStructureError() const {
   return {};
 }
 
-void VoxelMeshCutter::cutValid(const std::vector<PlannedCut> &cuts) {
-  // Cuts only add children to the current leaves: clearing them restores the tree.
-  const std::vector<MeshRegion *> leaves = dualRegions();
-  DualStructure savedDual = dual_;
-  PrimaryStructure savedPrimary = std::move(primary_);
-  const std::string savedError = primaryRegionError_;
+VoxelMeshCutter::Snapshot VoxelMeshCutter::takeSnapshot() {
+  Snapshot snapshot{dualRegions(), dual_, std::move(primary_), primaryRegionError_};
   primary_ = noPrimaryRegions();
+  return snapshot;
+}
 
+void VoxelMeshCutter::restore(Snapshot &snapshot) {
+  for (MeshRegion *leaf : snapshot.leaves)
+    leaf->clearChildren();
+  dual_ = std::move(snapshot.dual);
+  primary_ = std::move(snapshot.primary);
+  primaryRegionError_ = std::move(snapshot.primaryError);
+}
+
+void VoxelMeshCutter::cutAndCheck(const std::vector<PlannedCut> &cuts) {
+  for (const PlannedCut &planned : cuts)
+    cut(planned.seed, planned.axis);
+  const std::string why = dualStructureError();
+  if (!why.empty())
+    throw NoPrimaryRegionError(toUpper("no primary region can be built after the cut(s): " + why));
+}
+
+void VoxelMeshCutter::cutValid(const std::vector<PlannedCut> &cuts) {
+  Snapshot snapshot = takeSnapshot();
   try {
-    for (const PlannedCut &planned : cuts)
-      cut(planned.seed, planned.axis);
-    const std::string why = dualStructureError();
-    if (!why.empty())
-      throw NoPrimaryRegionError(toUpper("no primary region can be built after the cut(s): " + why));
+    cutAndCheck(cuts);
   } catch (...) {
-    for (MeshRegion *leaf : leaves)
-      leaf->clearChildren();
-    dual_ = std::move(savedDual);
-    primary_ = std::move(savedPrimary);
-    primaryRegionError_ = savedError;
+    restore(snapshot);
     throw;
   }
+}
+
+void VoxelMeshCutter::tryCuts(const std::vector<PlannedCut> &cuts,
+                              const std::function<void()> &inspect) {
+  Snapshot snapshot = takeSnapshot();
+  try {
+    cutAndCheck(cuts);
+    inspect();
+  } catch (...) {
+    restore(snapshot);
+    throw;
+  }
+  restore(snapshot);
 }

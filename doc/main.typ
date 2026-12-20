@@ -20,6 +20,16 @@
   ..rows.pos().flatten(),
 )
 
+// The metrics of a hexahedron, the same fields in `_parametric.pvd` and
+// `_heuristic.vtu`.
+#let metricFields = (
+  ([`jacobian`], [1], [det(d(u, v, w) / dx) at the center, times the voxel volume.]),
+  ([`inverted`], [1], [`1` if `jacobian <= 0`.]),
+  ([`scaledJacobian`], [1], [Minimum over the 8 corners and the center of det(J) / (|J₀| |J₁| |J₂|), with J = d(u, v, w) / d(ξ, η, ζ), in \[−1, 1\] (`1` for a box, `<= 0` when degenerate); but `1` on the boundary: where a face neighbour is empty, outside the grid or in another primary region.]),
+  ([`normalizedDistortion`], [1], [$min_"gauss" det(J) dot V_"ref" \/ V_"elem"$, with the same J at the 8 Gauss points, $V_"ref" = 8$ the volume of the reference hexahedron $[-1, 1]^3$ and $V_"elem"$ the hexahedron's volume in parametric space (the integral of $det(J)$): `1` for a parallelepiped, lower where the map is uneven; but `1` on the boundary.]),
+  ([`cutHeuristic`], [1], [The heuristic: (`normalizedDistortion` + `scaledJacobian`) / 2, so `1` on the boundary (@next-cut).]),
+)
+
 #align(center, text(18pt, weight: "bold")[Hexcentric: outputs reference])
 #align(center)[What every exported file contains, and what each field value means.
 The steps of the algorithm are in `algorithm.typ`.]
@@ -43,11 +53,11 @@ hexcentric <tet-mesh.vtk|.vtu> [cuts=0] [minVoxelsPerAxis=32] [outputPrefix=out]
   skins; no parametric files).
 
 The first cut goes along X, Y and Z through the center of the largest filled
-box. Each automatic cut then starts from the cluster of lowest smoothed scaled
+box. Each automatic cut then starts from the cluster of lowest scaled
 Jacobian where it crosses into a second dual region, and goes halfway to the
-furthest boundary along the cluster's longest axis other than the one
-separating the two dual regions, or the other one if that cut does not work
-(@next-cut).
+furthest boundary, along whichever of X, Y and Z leaves the highest average
+scaled Jacobian (@next-cut). The run ends by printing
+`AVERAGE SCALED JACOBIAN : <value>`.
 
 = Conventions <conventions>
 
@@ -201,8 +211,7 @@ One part per primary region: the quads of its skin.
 `_parametric.pvd` shows each primary region's hexahedra at their parametric
 position (u, v, w), in the unit cube moved by the region's `coordinates`, so
 that the cubes of neighbouring regions touch and the whole layout reads like
-the adjacency graph of the primary regions. `_mapping.pvd` shows the same
-hexahedra in world space. Both have the same fields.
+the adjacency graph of the primary regions.
 
 == Point fields
 
@@ -225,49 +234,29 @@ hexahedra in world space. Both have the same fields.
   ([`voxelId`], [1], [Voxel of the hexahedron.]),
   ([`region`], [1], [Primary region index.]),
   ([`coordinates`], [3], [Integer coordinates of the region in the adjacency graph of the primary regions: B is one step along +a from A when B's low side along a is A's high side (the same 4 dual regions). Separate groups of regions are placed side by side along X.]),
-  ([`jacobian`], [1], [det(d(u, v, w) / dx) at the center, times the voxel volume.]),
-  ([`inverted`], [1], [`1` if `jacobian <= 0`.]),
-  ([`scaledJacobian`], [1], [Minimum over the 8 corners and the center of det(J) / (|J₀| |J₁| |J₂|), with J = d(u, v, w) / d(ξ, η, ζ). In \[−1, 1\]; `1` for a box, `<= 0` when degenerate.]),
-  ([`distortion`], [8], [det(d(u, v, w) / dx) at each Gauss point.]),
-  ([`normalizedDistortion`], [8], [`distortion` divided by its maximum over the primary region.]),
-  ([`minNormalizedDistortion`], [1], [Minimum of the 8 values above.]),
-  ([`cutHeuristic`], [1], [See @heuristic. Lower is a better place to cut.]),
-  ([`bestCut`], [1], [`1` on the hexahedron with the lowest `cutHeuristic` of its region.]),
+  ..metricFields,
 )
-
-== Cut heuristic <heuristic>
-
-$ h = N_"mesh" / N_"region" dot ("scaledJacobian" + "minNormalizedDistortion") / s $
-
-where $N_"mesh"$ is the number of voxels of the mesh, $N_"region"$ the number of
-voxels of the hexahedron's primary region, and $s$ is the minimum, over the hexahedron's 8 nodes, of
-
-$ 2^(1/n) (u v w (1 - u)(1 - v)(1 - w))^(1 / (6 n)) $
-
-with $n = 10$ (`Cubifier::heuristicPower`). $s$ is 1 at the cube's center and
-0 on its sides; where $s = 0$, $h = +infinity$.
 
 = Next cut: `_heuristic.vtu` and `_next_cut.vtu` <next-cut>
 
 How the next automatic step is chosen (`algorithm.typ`, "Choosing the next
-cut"): the scaled Jacobian set to 1 on the primary regions' boundaries,
-smoothed, then a cluster grown from its lowest value until it reaches a
+cut"): the mean of the normalized distortion and the scaled Jacobian, 1 on
+the primary regions' boundaries (`cutHeuristic`), then a cluster grown from its lowest value until it reaches a
 second dual region; its barycenter projected onto the faces the two dual
-regions share (A); along its axes from the longest, except the normal of
-the plane separating the two dual regions, until a cut works, a cut halfway
-between A and the furthest boundary.
+regions share (A); per axis, a cut halfway between A and the furthest
+boundary, each tried and undone, keeping the one that leaves the highest
+average scaled Jacobian.
 
 == `_heuristic.vtu`
 
-Every voxel, as a hexahedron. `NaN` where the voxel has no hexahedron (no
-primary region, or its Cubifier failed).
+Every voxel, as a hexahedron, with the same metrics as `_parametric.pvd`.
+`NaN` (`inverted` 0) where the voxel has no hexahedron (no primary region, or
+its Cubifier failed).
 
 #fields(
   ([`voxelId`], [1], [Voxel id.]),
   ([`primary`], [1], [Primary region index, or `-1`.]),
-  ([`scaledJacobian`], [1], [Scaled Jacobian of the voxel's hexahedron.]),
-  ([`boundedScaledJacobian`], [1], [The same, but `1` where a face neighbour is empty, outside the grid or in another primary region.]),
-  ([`smoothedScaledJacobian`], [1], [`boundedScaledJacobian` averaged over the 3 × 3 × 3 voxels around in the same region: weights 1 (center, faces), 0.5 (edges), 0.25 (corners).]),
+  ..metricFields,
   ([`cluster`], [1], [`1` if the voxel is in the next cut's cluster.]),
 )
 
@@ -281,8 +270,8 @@ Points.
 )
 
 #values(
-  ([`role = 0`], [The start: the voxel with the lowest `smoothedScaledJacobian`.]),
-  ([`role = 1`], [The seed of a cut: the cut goes between it and the next voxel along `axis`, halfway to the furthest boundary. One per axis, in the order tried (longest first, never the axis separating the two dual regions).]),
+  ([`role = 0`], [The start: the voxel with the lowest `cutHeuristic`.]),
+  ([`role = 1`], [The seed of a cut: the cut goes between it and the next voxel along `axis`, halfway to the furthest boundary. One per axis, X, Y then Z.]),
   ([`role = 2`], [A voxel of the cluster (one point per voxel); the last one is in the second dual region.]),
   ([`role = 3`], [The cluster's barycenter.]),
   ([`role = 4`], [The barycenter projected onto the faces shared by the two dual regions.]),

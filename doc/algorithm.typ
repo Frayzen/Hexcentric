@@ -29,7 +29,7 @@ primary region. The meaning of each exported field is in `main.typ`.]
   [3. Cut], [Split dual regions along a plane; update adjacency and visibility.], [@cut],
   [4. Primary regions], [Group dual regions into boxes; give each dual region a node; join nodes by edge paths; label skin quads by box side.], [@primary],
   [5. Parametrize], [Map every primary region onto the unit cube (harmonic map); measure its quality.], [@cubifier],
-  [6. Choose next cut], [Grow a cluster from the lowest smoothed scaled Jacobian until it reaches a second dual region; cut halfway between where the two dual regions meet and the furthest boundary, longest axis first, never across the plane separating them.], [@next],
+  [6. Choose next cut], [Grow a cluster from the lowest heuristic (mean of the normalized distortion and the scaled Jacobian, 1 on the primary regions' boundaries) until it reaches a second dual region; cut halfway between where the two dual regions meet and the furthest boundary, along whichever of X, Y and Z leaves the highest average scaled Jacobian.], [@next],
   [7. Repeat], [Steps 3 to 6, `cuts` times.], [@loop],
   [8. Export], [Write everything as `.vtu` / `.pvd`.], [@export],
 )
@@ -319,30 +319,28 @@ Per hexahedron:
 
 The old per-hexahedron `cutHeuristic` (scaled Jacobian plus normalized
 distortion over a center scaling) is still computed and exported with the
-parametrization, but the next cut no longer uses it: see @next.
+parametrization under that name, but the next cut no longer uses it: the
+heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
 
 = Choosing the next cut <next>
 #code("src/CutPlanner.cpp")
 
 + *Scaled Jacobian*: per voxel, the `scaledJacobian` of its hexahedron
-  (@cubifier). Voxels without one (no primary region, or a failed Cubifier)
-  take no part.
+  (@cubifier): $min_("nodes" + "center") det(J) \/ (|J_0| |J_1| |J_2|)$,
+  $J = partial (u, v, w) \/ partial (xi, eta, zeta)$. Voxels without one (no
+  primary region, or a failed Cubifier) take no part.
++ *Normalized distortion*: $min_"gauss" det(J) dot 8 \/ V_"hex"$, $V_"hex"$
+  the hexahedron's volume in parametric space.
 + *Boundary set to 1*: a voxel with a face neighbour that is empty, outside
-  the grid or in another primary region gets 1 (`boundedScaledJacobian`).
-  There the skin's staircases make the scaled Jacobian 0 whatever the
-  parametrization, which would otherwise always win.
-+ *Smoothing*: each voxel gets the weighted average of
-  `boundedScaledJacobian` over the $3 times 3 times 3$ voxels around it, those
-  in the same primary region only, divided by the sum of the weights used. The
-  2D stencil
-  $ mat(0.5, 1, 0.5; 1, 1, 1; 0.5, 1, 0.5) $
-  in 3D: weight 1 for the voxel and its 6 face neighbours, halved for each
-  further nonzero offset: 0.5 for the 12 edge neighbours, 0.25 for the 8
-  corner neighbours.
-+ *Start*: the voxel with the lowest smoothed value over all primary regions
+  the grid or in another primary region gets 1 for both (exported as
+  `scaledJacobian` and `normalizedDistortion`). There the skin's staircases
+  spoil them whatever the parametrization, and would otherwise always win.
++ *Heuristic*: $("normalizedDistortion" + "scaledJacobian") \/ 2$, both with
+  the boundary set to 1, so 1 on the boundary (`cutHeuristic`).
++ *Start*: the voxel with the lowest `cutHeuristic` over all primary regions
   (ties: lowest voxel id).
 + *Cluster*: grown from it through faces, inside its primary region, always
-  adding the neighbour with the lowest smoothed value, until it reaches a
+  adding the neighbour with the lowest `cutHeuristic`, until it reaches a
   second dual region: the first voxel of another dual region is the last one
   added. If the region is used up first, there is no cut.
 + *A*: the cluster's barycenter (mean of its voxel centers) projected onto
@@ -350,8 +348,9 @@ parametrization, but the next cut no longer uses it: see @next.
   between a voxel of the start's dual region and a voxel of the second, so
   that A lies where they actually meet. That face's normal is the
   *separating axis*.
-+ *Axes*: by decreasing size of the cluster's bounding box $[l o, h i)$
-  (ties: X, Y, Z), without the separating axis: 2 axes.
++ *Axes*: all 3, X, Y and Z, the separating axis included. Along it, A is
+  on the start's side of the separating face, and the walk across that face
+  stops at once (its link is cut).
 + *Furthest boundary*: per axis, walk from A's voxel (the face's voxel on
   the start's side) voxel by voxel along $+a$ and along $-a$, through
   still-linked voxels: the mesh's surface or a cutting plane stops the walk.
@@ -361,16 +360,18 @@ parametrization, but the next cut no longer uses it: see @next.
   and that boundary (on a tie, the plane nearer A),
   kept on a link of the walk so that there is something to cut. An axis whose
   two walks cross no link is left out. `canCut` is not checked.
-+ *Fallback*: the 2 axes are tried in order (longest first) with `cutValid`;
-  the furthest boundary and the cut are worked out again for the second.
-  A cut that does not work, a `CutError` or a `NoPrimaryRegionError` (no
-  primary region can be built after it), is undone, and the next axis is
-  tried. If none works: stop, with the `NoPrimaryRegionError` if there was
++ *Choice*: each axis's cut is tried in turn (`VoxelMeshCutter::tryCuts`):
+  the cut is made, the primary regions and their parametrizations are
+  rebuilt, the *average scaled Jacobian* is taken, then the cut is undone.
+  The average is the mean of the exported `scaledJacobian` (1 on the
+  primary regions' boundaries) over every voxel with a hexahedron. The cut
+  giving the highest average is kept (ties: first in X, Y, Z order) and made
+  with `cutValid`. A cut that does not work, a `CutError` or a
+  `NoPrimaryRegionError` (no primary region can be built after it), takes no
+  part. If none works: stop, with the `NoPrimaryRegionError` if there was
   one (the failure outputs then show the first cut that gave it).
-
-On the bunny (5 steps), steps 1 to 4 cut (12 primary regions; steps 1 and 3
-fall back to their second axis). In step 5 both axes leave an edge with no
-path on the open surface between its 2 primary regions, and the run stops.
++ *End*: the run prints the average scaled Jacobian of the final primary
+  regions as `AVERAGE SCALED JACOBIAN : <value>`.
 
 The previous finder (`CutFinder`, with its `AxisRule`s) is still in the code
 and its tests, but the executable no longer uses it.

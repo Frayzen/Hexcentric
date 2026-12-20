@@ -203,7 +203,7 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
   growth starts at the region's minimum.],
 )
 
-#note[Superseded: the next cut is now planned by `CutPlanner` (rules.md): the cluster grows from the lowest smoothed scaled Jacobian until it reaches a second dual region. `CutFinder` is still in the code but unused by the executable.]
+#note[Superseded: the next cut is now planned by `CutPlanner` (rules.md): the cluster grows from the lowest scaled Jacobian (1 on the boundaries) until it reaches a second dual region. `CutFinder` is still in the code but unused by the executable.]
 
 #note[The bunny mesh tests (resolution 12) still fail, in the cut itself:
 "split sides do not cover their region" (`VoxelMeshCutter.cpp`). That is not one

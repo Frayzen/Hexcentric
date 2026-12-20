@@ -6,6 +6,7 @@
 #include "RegionExporter.hpp"
 #include "VoxelExporter.hpp"
 
+#include <numeric>
 #include <algorithm>
 #include <unordered_map>
 
@@ -263,13 +264,13 @@ std::string writePrimarySkins(const VoxelMeshCutter& cutter, const std::string& 
 
 // --- Parametrizations ------------------------------------------------------------
 
-std::vector<Eigen::Vector3d> nodePositions(const Cubifier& cubifier, bool parametric, const Index3& coordinates)
+/// Each node at its (u, v, w), moved by the region's coordinates.
+std::vector<Eigen::Vector3d> nodePositions(const Cubifier& cubifier, const Index3& coordinates)
 {
     const Eigen::Vector3d offset = coordinates.cast<double>().matrix();
     std::vector<Eigen::Vector3d> positions;
     for (std::size_t node = 0; node < cubifier.nodeCount(); ++node)
-        positions.push_back(parametric ? Eigen::Vector3d(cubifier.parametric()[node] + offset)
-                                       : cubifier.nodePosition(static_cast<int>(node)));
+        positions.push_back(cubifier.parametric()[node] + offset);
     return positions;
 }
 
@@ -288,47 +289,51 @@ void addNodeFields(const Cubifier& cubifier, VtuGrid& grid)
     grid.addPointField(kind);
 }
 
-void addHexFields(const Cubifier& cubifier, const Index3& coordinates, VtuGrid& grid)
+/// The metric fields of `voxels`, in that order, from `heuristic`: the same
+/// in _heuristic.vtu (every voxel) and _parametric.pvd (each hexahedron's
+/// voxel). NaN (inverted 0) for a voxel without a hexahedron.
+template <typename AddField>
+void addMetricFields(const CutHeuristic& heuristic, const std::vector<VoxelId>& voxels, AddField&& add)
 {
-    const std::size_t hexCount = cubifier.hexes().size();
-    const auto normalized = cubifier.normalizedDistortions();
-    const auto heuristic = cubifier.cutHeuristic();
-    const int best = cubifier.bestCutHex();
-
-    IntField voxelId("voxelId", cubifier.hexVoxels()), inverted("inverted"), bestCut("bestCut");
-    IntField region("region", std::vector<std::int32_t>(hexCount, asInt(cubifier.primaryIndex())));
-    IntField coordinateField("coordinates", {}, 3);
-    RealField jacobian("jacobian", cubifier.jacobians()), scaledJacobian("scaledJacobian", cubifier.scaledJacobians());
-    RealField cutHeuristic("cutHeuristic", heuristic), distortion("distortion", {}, 8);
-    RealField minNormalized("minNormalizedDistortion"), maxNormalized("maxNormalizedDistortion");
-    for (std::size_t h = 0; h < hexCount; ++h)
+    RealField jacobian("jacobian"), scaledJacobian("scaledJacobian"),
+        normalizedDistortion("normalizedDistortion"), cutHeuristic("cutHeuristic");
+    IntField inverted("inverted");
+    for (const VoxelId v : voxels)
     {
-        inverted.add(cubifier.jacobians()[h] <= 0.0 ? 1 : 0);
-        coordinateField.addTuple(coordinates);
-        bestCut.add(static_cast<int>(h) == best ? 1 : 0);
-        distortion.addTuple(Eigen::Map<const Eigen::Matrix<double, 8, 1>>(cubifier.distortions()[h].data()));
-        const auto [lo, hi] = std::minmax_element(normalized[h].begin(), normalized[h].end());
-        minNormalized.add(*lo);
-        maxNormalized.add(*hi);
+        jacobian.add(heuristic.jacobian[v]);
+        inverted.add(heuristic.jacobian[v] <= 0.0 ? 1 : 0);
+        scaledJacobian.add(heuristic.scaledJacobian[v]);
+        normalizedDistortion.add(heuristic.normalizedDistortion[v]);
+        cutHeuristic.add(heuristic.cutHeuristic[v]);
     }
-    grid.addCellField(voxelId);
-    grid.addCellField(jacobian);
-    grid.addCellField(inverted);
-    grid.addCellField(region);
-    grid.addCellField(coordinateField);
-    grid.addCellField(scaledJacobian);
-    grid.addCellField(cutHeuristic);
-    grid.addCellField(bestCut);
-    grid.addCellField(distortion);
-    grid.addCellField(minNormalized);
-    grid.addCellField(maxNormalized);
+    add(jacobian);
+    add(inverted);
+    add(scaledJacobian);
+    add(normalizedDistortion);
+    add(cutHeuristic);
 }
 
-void writeCubifier(const Cubifier& cubifier, const std::string& path, bool parametric, const Index3& coordinates)
+void addHexFields(const Cubifier& cubifier, const CutHeuristic& heuristic, const Index3& coordinates,
+                  VtuGrid& grid)
 {
-    VtuGrid grid = makeVtuGrid(nodePositions(cubifier, parametric, coordinates), cubifier.hexes());
+    const std::size_t hexCount = cubifier.hexes().size();
+    IntField voxelId("voxelId", cubifier.hexVoxels());
+    IntField region("region", std::vector<std::int32_t>(hexCount, asInt(cubifier.primaryIndex())));
+    IntField coordinateField("coordinates", {}, 3);
+    for (std::size_t h = 0; h < hexCount; ++h)
+        coordinateField.addTuple(coordinates);
+    grid.addCellField(voxelId);
+    grid.addCellField(region);
+    grid.addCellField(coordinateField);
+    addMetricFields(heuristic, cubifier.hexVoxels(), [&](const auto& field) { grid.addCellField(field); });
+}
+
+void writeCubifier(const Cubifier& cubifier, const CutHeuristic& heuristic, const std::string& path,
+                   const Index3& coordinates)
+{
+    VtuGrid grid = makeVtuGrid(nodePositions(cubifier, coordinates), cubifier.hexes());
     addNodeFields(cubifier, grid);
-    addHexFields(cubifier, coordinates, grid);
+    addHexFields(cubifier, heuristic, coordinates, grid);
     grid.write(path);
 }
 
@@ -352,21 +357,17 @@ std::vector<std::string> exportAll(VoxelMeshCutter& cutter, const std::string& p
             writePrimarySkins(cutter, prefix)};
 }
 
-std::vector<std::string> exportParametric(const std::vector<Cubifier>& cubifiers, const std::string& prefix)
+std::vector<std::string> exportParametric(const std::vector<Cubifier>& cubifiers, const CutHeuristic& heuristic,
+                                          const std::string& prefix)
 {
     const std::vector<Index3> coordinates =
         cubifiers.empty() ? std::vector<Index3>{} : cubifiers.front().cutter().primaryRegionCoordinates();
 
-    std::vector<std::string> written;
-    for (const bool parametric : {true, false})
-    {
-        const std::string path = prefix + (parametric ? "_parametric.pvd" : "_mapping.pvd");
-        writePvd(path, cubifiers.size(), [&](std::size_t i, const std::string& file) {
-            writeCubifier(cubifiers[i], file, parametric, coordinates[cubifiers[i].primaryIndex()]);
-        });
-        written.push_back(path);
-    }
-    return written;
+    const std::string path = prefix + "_parametric.pvd";
+    writePvd(path, cubifiers.size(), [&](std::size_t i, const std::string& file) {
+        writeCubifier(cubifiers[i], heuristic, file, coordinates[cubifiers[i].primaryIndex()]);
+    });
+    return {path};
 }
 
 std::vector<std::string> exportCutCandidate(const VoxelMesh& mesh, const CutCandidate& candidate,
@@ -406,14 +407,12 @@ std::vector<std::string> exportCutPlan(const VoxelMesh& mesh, const CutHeuristic
     for (const VoxelId v : plan.cluster)
         inCluster[static_cast<std::size_t>(v)] = 1;
     const std::string voxelPath = prefix + "_heuristic.vtu";
-    VoxelExporter(mesh)
-        .addField(IntField("primary", {heuristic.primary.begin(), heuristic.primary.end()}))
-        .addField(RealField("scaledJacobian", {heuristic.scaledJacobian.begin(), heuristic.scaledJacobian.end()}))
-        .addField(RealField("boundedScaledJacobian",
-                            {heuristic.boundedScaledJacobian.begin(), heuristic.boundedScaledJacobian.end()}))
-        .addField(RealField("smoothedScaledJacobian", {heuristic.smoothed.begin(), heuristic.smoothed.end()}))
-        .addField(IntField("cluster", inCluster))
-        .write(voxelPath);
+    std::vector<VoxelId> everyVoxel(static_cast<std::size_t>(mesh.voxelCount()));
+    std::iota(everyVoxel.begin(), everyVoxel.end(), VoxelId{0});
+    VoxelExporter exporter(mesh);
+    exporter.addField(IntField("primary", {heuristic.primary.begin(), heuristic.primary.end()}));
+    addMetricFields(heuristic, everyVoxel, [&](const auto& field) { exporter.addField(field); });
+    exporter.addField(IntField("cluster", inCluster)).write(voxelPath);
 
     enum Role : std::int32_t
     {

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -135,6 +136,11 @@ public:
   void cutValid(const std::vector<PlannedCut> &cuts);
   void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
 
+  /// Applies `cuts` like cutValid() (throwing the same errors), calls
+  /// `inspect` on the result, then undoes them whatever happens: the cutter is
+  /// left as it was.
+  void tryCuts(const std::vector<PlannedCut> &cuts, const std::function<void()> &inspect);
+
   /// Why the dual structure is not valid, or empty if it is: valid means the
   /// primary regions are built and there is at least one. Voxels that the
   /// node split of their dual region gives to a corner of no box
@@ -236,6 +242,20 @@ private:
   struct Split;
 
   PrimaryStructure noPrimaryRegions() const;
+
+  /// Everything a cut changes, to undo it: cuts only add children to the
+  /// leaves, so clearing them restores the tree.
+  struct Snapshot {
+    std::vector<MeshRegion *> leaves;
+    DualStructure dual;
+    PrimaryStructure primary;
+    std::string primaryError;
+  };
+  Snapshot takeSnapshot();
+  void restore(Snapshot &snapshot);
+  /// Applies `cuts`, then throws NoPrimaryRegionError if the dual structure
+  /// is not valid (no undo).
+  void cutAndCheck(const std::vector<PlannedCut> &cuts);
   void rebuildPrimaryRegions();
 
   std::vector<VoxelId> cutSurface(VoxelId seed, Axis axis) const;

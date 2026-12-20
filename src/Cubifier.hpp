@@ -80,6 +80,12 @@ public:
     /// J = d(u, v, w) / d(xi, eta, zeta). In [-1, 1], 1 for a box.
     const std::vector<double>& scaledJacobians() const { return scaledJacobians_; }
 
+    /// min over the 8 Gauss points of det(J), J = d(u, v, w) / d(xi, eta, zeta),
+    /// times V_ref / V_elem: the volume of the reference hexahedron [-1, 1]^3,
+    /// 8, over that of the hexahedron in parametric space (the integral of
+    /// det(J)). 1 for a parallelepiped, lower where the map is uneven.
+    const std::vector<double>& hexDistortions() const { return hexDistortions_; }
+
     /// det(d(u, v, w) / dx) at the 8 Gauss points (VTK_HEXAHEDRON order).
     const std::vector<std::array<double, 8>>& distortions() const { return distortions_; }
     double maxDistortion() const { return maxDistortion_; }
@@ -130,6 +136,7 @@ private:
     Eigen::Matrix3d parametricJacobian(const Hex& hex, const ShapeGradients& gradients) const;
     double scaledJacobian(const Hex& hex) const;
     std::array<double, 8> gaussDistortions(const Hex& hex) const;
+    double hexDistortion(const Hex& hex) const;
 
     const VoxelMeshCutter& cutter_;
     std::size_t primary_;
@@ -140,6 +147,7 @@ private:
     int conflicts_ = 0;
     std::vector<double> jacobians_;
     std::vector<double> scaledJacobians_;
+    std::vector<double> hexDistortions_;
     std::vector<std::array<double, 8>> distortions_;
     double maxDistortion_ = 0.0;
     double heuristicPower_ = 10.0;

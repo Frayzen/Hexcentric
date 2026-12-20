@@ -28,35 +28,17 @@ bool onRegionBoundary(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &prima
   return false;
 }
 
-double smoothedAt(const VoxelMesh &mesh, const CutHeuristic &heuristic, VoxelId v) {
-  const Index3 &ijk = mesh.position(v);
-  double sum = 0.0, weights = 0.0;
-  for (Index dz = -1; dz <= 1; ++dz)
-    for (Index dy = -1; dy <= 1; ++dy)
-      for (Index dx = -1; dx <= 1; ++dx) {
-        const Index3 offset(dx, dy, dz);
-        const VoxelId n = mesh.voxelAt(ijk + offset);
-        if (n == EMPTY_VOXEL || heuristic.primary[n] != heuristic.primary[v] ||
-            std::isnan(heuristic.boundedScaledJacobian[n]))
-          continue;
-        const double w = smoothingWeight(offset);
-        sum += w * heuristic.boundedScaledJacobian[n];
-        weights += w;
-      }
-  return sum / weights; // the voxel itself always counts
-}
-
-VoxelId lowestSmoothed(const CutHeuristic &heuristic) {
+VoxelId lowestValue(const CutHeuristic &heuristic) {
+  const PerVoxel<double> &value = heuristic.cutHeuristic;
   VoxelId lowest = EMPTY_VOXEL;
-  for (VoxelId v = 0; v < static_cast<VoxelId>(heuristic.smoothed.size()); ++v)
-    if (!std::isnan(heuristic.smoothed[v]) &&
-        (lowest == EMPTY_VOXEL || heuristic.smoothed[v] < heuristic.smoothed[lowest]))
+  for (VoxelId v = 0; v < static_cast<VoxelId>(value.size()); ++v)
+    if (!std::isnan(value[v]) && (lowest == EMPTY_VOXEL || value[v] < value[lowest]))
       lowest = v;
   return lowest;
 }
 
 /// Grows from `start` inside its primary region, always taking the
-/// neighbour with the lowest smoothed value, up to and including the first
+/// neighbour with the lowest cutHeuristic, up to and including the first
 /// voxel of another dual region.
 std::vector<VoxelId> growCluster(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic,
                                  VoxelId start) {
@@ -65,7 +47,7 @@ std::vector<VoxelId> growCluster(const VoxelMeshCutter &cutter, const CutHeurist
   using Entry = std::pair<double, VoxelId>; // ties: lowest id
   std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> frontier;
   PerVoxel<char> queued(mesh, 0);
-  frontier.push({heuristic.smoothed[start], start});
+  frontier.push({heuristic.cutHeuristic[start], start});
   queued[start] = 1;
 
   std::vector<VoxelId> cluster;
@@ -77,10 +59,10 @@ std::vector<VoxelId> growCluster(const VoxelMeshCutter &cutter, const CutHeurist
       break;
     mesh.forEachNeighbour(v, [&](VoxelId n) {
       if (queued[n] || heuristic.primary[n] != heuristic.primary[start] ||
-          std::isnan(heuristic.smoothed[n]))
+          std::isnan(heuristic.cutHeuristic[n]))
         return;
       queued[n] = 1;
-      frontier.push({heuristic.smoothed[n], n});
+      frontier.push({heuristic.cutHeuristic[n], n});
     });
   }
   return cluster;
@@ -140,8 +122,9 @@ CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &fac
                             const Vec3 &point, Axis axis, bool &found) {
   const VoxelMesh &mesh = cutter.mesh();
   const int a = axisIndex(axis);
-  // Both walks start from the face's voxel: the axis is not the face's
-  // normal, so A is in the middle of that voxel along it.
+  // Both walks start from the face's voxel. Along the face's normal (the
+  // separating axis), A is on the voxel's side, and the walk across the face
+  // stops at once: the link there is cut.
   const VoxelId up = face.voxel, down = face.voxel;
   // Positions along the axis in cells: cell L spans [L, L + 1].
   const double at = (point[a] - mesh.origin()[a]) / mesh.voxelSize()[a];
@@ -193,33 +176,36 @@ CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &fac
 
 } // namespace
 
-double smoothingWeight(const Index3 &offset) {
-  const auto nonzero = (offset != 0).count();
-  return nonzero <= 1 ? 1.0 : std::pow(0.5, static_cast<double>(nonzero - 1));
-}
-
 CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
                                  const std::vector<Cubifier> &cubifiers) {
   const VoxelMesh &mesh = cutter.mesh();
   CutHeuristic heuristic{PerVoxel<std::int32_t>(mesh, -1), PerVoxel<double>(mesh, noValue),
-                         PerVoxel<double>(mesh, noValue), PerVoxel<double>(mesh, noValue)};
+                         PerVoxel<double>(mesh, noValue),   PerVoxel<double>(mesh, noValue),
+                         PerVoxel<double>(mesh, noValue)};
 
   const VoxelField<std::int32_t> primaryField = cutter.primaryRegionField();
   for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
     heuristic.primary[v] = primaryField(mesh.position(v));
 
   for (const Cubifier &cubifier : cubifiers)
-    for (std::size_t hex = 0; hex < cubifier.hexes().size(); ++hex)
-      heuristic.scaledJacobian[cubifier.hexVoxels()[hex]] = cubifier.scaledJacobians()[hex];
+    for (std::size_t hex = 0; hex < cubifier.hexes().size(); ++hex) {
+      const VoxelId v = cubifier.hexVoxels()[hex];
+      heuristic.jacobian[v] = cubifier.jacobians()[hex];
+      heuristic.scaledJacobian[v] = cubifier.scaledJacobians()[hex];
+      heuristic.normalizedDistortion[v] = cubifier.hexDistortions()[hex];
+    }
 
-  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
-    if (!std::isnan(heuristic.scaledJacobian[v]))
-      heuristic.boundedScaledJacobian[v] =
-          onRegionBoundary(mesh, heuristic.primary, v) ? 1.0 : heuristic.scaledJacobian[v];
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v) {
+    if (std::isnan(heuristic.scaledJacobian[v]))
+      continue;
+    if (onRegionBoundary(mesh, heuristic.primary, v)) {
+      heuristic.scaledJacobian[v] = 1.0;
+      heuristic.normalizedDistortion[v] = 1.0;
+    }
+    heuristic.cutHeuristic[v] =
+        (heuristic.normalizedDistortion[v] + heuristic.scaledJacobian[v]) / 2.0;
+  }
 
-  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
-    if (!std::isnan(heuristic.boundedScaledJacobian[v]))
-      heuristic.smoothed[v] = smoothedAt(mesh, heuristic, v);
   return heuristic;
 }
 
@@ -227,7 +213,7 @@ CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic
   const VoxelMesh &mesh = cutter.mesh();
 
   CutPlan plan;
-  plan.start = lowestSmoothed(heuristic);
+  plan.start = lowestValue(heuristic);
   if (plan.start == EMPTY_VOXEL)
     return plan;
   plan.primary = heuristic.primary[plan.start];
@@ -239,10 +225,6 @@ CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic
     plan.otherDual = last;
 
   std::tie(plan.lo, plan.hi) = mesh.bounds(plan.cluster);
-  const Index3 size = plan.hi - plan.lo;
-  std::stable_sort(plan.axes.begin(), plan.axes.end(), [&](Axis a, Axis b) {
-    return size[axisIndex(a)] > size[axisIndex(b)];
-  });
   plan.barycenter = barycenterOf(mesh, plan.cluster);
   if (!plan.otherDual)
     return plan;
@@ -253,7 +235,6 @@ CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic
     return plan;
   plan.projection = face.center;
   plan.separatingAxis = face.axis;
-  plan.axes.erase(std::remove(plan.axes.begin(), plan.axes.end(), face.axis), plan.axes.end());
   for (const Axis axis : plan.axes) {
     bool found = false;
     const CutPlan::AxisCut cut = halfwayCut(cutter, face, plan.projection, axis, found);
@@ -261,4 +242,15 @@ CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic
       plan.cuts.push_back(cut);
   }
   return plan;
+}
+
+double averageScaledJacobian(const CutHeuristic &heuristic) {
+  double sum = 0.0;
+  std::size_t count = 0;
+  for (const double value : heuristic.scaledJacobian)
+    if (!std::isnan(value)) {
+      sum += value;
+      ++count;
+    }
+  return count > 0 ? sum / static_cast<double>(count) : noValue;
 }

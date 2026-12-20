@@ -173,7 +173,7 @@ TEST_P(MeshTest, Cubifies)
         RecordProperty("conflicts_" + std::to_string(p), c.conflicts());
     }
     TempDir dir;
-    for (const std::string& file : exportParametric(cubifiers, dir.file("out")))
+    for (const std::string& file : exportParametric(cubifiers, computeCutHeuristic(cutter, cubifiers), dir.file("out")))
         EXPECT_TRUE(fs::exists(file)) << file;
 }
 

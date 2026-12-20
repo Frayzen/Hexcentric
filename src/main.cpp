@@ -5,6 +5,7 @@
 #include "VoxelMeshLoader.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 #include <iostream>
 #include <optional>
@@ -26,7 +27,8 @@ void printUsage(const char *program) {
                "[outputPrefix=out]\n"
             << "  cuts: automatic steps after the first cut (along X, Y and Z through\n"
             << "        the center of the largest filled box); each step cuts near the\n"
-            << "        cluster of lowest smoothed scaled Jacobian, longest axis first\n"
+            << "        cluster of lowest heuristic, along the axis that\n"
+            << "        leaves the highest average scaled Jacobian\n"
             << "Writes <outputPrefix>_*.vtu / .pvd (see Export.hpp)\n";
 }
 
@@ -104,8 +106,8 @@ void makeFirstCut(VoxelMeshCutter &cutter, Attempt &attempt) {
 void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heuristic,
                const CutPlan &plan) {
   const VoxelMesh &mesh = cutter.mesh();
-  std::cout << "Step " << step << ": lowest smoothed scaled Jacobian "
-            << heuristic.smoothed[plan.start] << " at voxel "
+  std::cout << "Step " << step << ": lowest cutHeuristic "
+            << heuristic.cutHeuristic[plan.start] << " at voxel "
             << formatCell(mesh.position(plan.start)) << " (primary region " << plan.primary
             << "), cluster of " << plan.cluster.size() << " / " << plan.regionVoxels
             << " voxels, bbox " << formatCell(plan.lo) << " to " << formatCell(plan.hi)
@@ -113,11 +115,22 @@ void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heur
   if (plan.otherDual) {
     std::cout << "  reached a second dual region, separated along "
               << axisName(plan.separatingAxis) << "; A = " << plan.projection.transpose()
-              << "; axes to try (longest first):";
+              << "; axes to try:";
     for (const Axis axis : plan.axes)
       std::cout << " " << axisName(axis);
     std::cout << "\n";
   }
+}
+
+/// The average scaled Jacobian (CutPlanner's averageScaledJacobian) the
+/// primary regions would have after `cut`; the cutter is left unchanged.
+/// Throws like VoxelMeshCutter::cutValid if the cut does not work.
+double averageScaledJacobianAfter(VoxelMeshCutter &cutter, const VoxelMeshCutter::PlannedCut &cut) {
+  double average = 0.0;
+  cutter.tryCuts({cut}, [&] {
+    average = averageScaledJacobian(computeCutHeuristic(cutter, cubify(cutter, false)));
+  });
+  return average;
 }
 
 /// Plans and makes the next cut, validated. Returns false when no cut could
@@ -136,20 +149,26 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
                  "stopping\n";
     return false;
   }
-  // Each axis in turn; a cut that fails is undone by cutValid. If every axis
-  // fails and some failed for want of primary regions, that error stops the
-  // run (with `attempt` set to its cut, for the failure outputs).
+  // Each axis is tried and undone; the one leaving the highest average scaled
+  // Jacobian is kept. If none works and some failed for want of primary
+  // regions, that error stops the run (with `attempt` set to its cut, for
+  // the failure outputs).
   std::optional<NoPrimaryRegionError> noPrimary;
+  std::optional<VoxelMeshCutter::PlannedCut> best;
+  double bestAverage = 0.0;
   for (const CutPlan::AxisCut &axisCut : plan.cuts) {
     const VoxelMeshCutter::PlannedCut &cut = axisCut.cut;
     std::cout << "  along " << axisName(cut.axis) << ": furthest boundary on the "
               << (axisCut.direction > 0 ? "+" : "-") << " side, " << axisCut.reach
               << " voxels away; cut after voxel " << formatCell(cutter.mesh().position(cut.seed))
-              << (cutter.canCut(cut.seed, cut.axis) ? "" : " (canCut: no)") << ": ";
+              << ": ";
     try {
-      cutter.cutValid(cut.seed, cut.axis);
-      std::cout << "cut\n";
-      return true;
+      const double average = averageScaledJacobianAfter(cutter, cut);
+      std::cout << "average scaled Jacobian " << average << "\n";
+      if (!std::isnan(average) && (!best || average > bestAverage)) {
+        best = cut;
+        bestAverage = average;
+      }
     } catch (const CutError &e) {
       std::cout << "REJECTED, " << e.what() << "\n";
     } catch (const NoPrimaryRegionError &e) {
@@ -159,6 +178,11 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
         attempt = {cut};
       }
     }
+  }
+  if (best) {
+    std::cout << "  keeping the cut along " << axisName(best->axis) << "\n";
+    cutter.cutValid(best->seed, best->axis);
+    return true;
   }
   if (noPrimary)
     throw *noPrimary;
@@ -174,9 +198,10 @@ void printWritten(const std::vector<std::string> &files) {
 void writeOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
                   const std::string &prefix) {
   const CutHeuristic heuristic = computeCutHeuristic(cutter, cubifiers);
+  std::cout << "AVERAGE SCALED JACOBIAN : " << averageScaledJacobian(heuristic) << "\n";
   printWritten(exportCutPlan(cutter.mesh(), heuristic, planNextCut(cutter, heuristic), prefix));
   printWritten(exportAll(cutter, prefix));
-  printWritten(exportParametric(cubifiers, prefix));
+  printWritten(exportParametric(cubifiers, heuristic, prefix));
 }
 
 /// After a NoPrimaryRegionError: the outputs of the last valid state (which

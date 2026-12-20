@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "BoundaryDistance.hpp"
 #include "Cubifier.hpp"
 #include "CutPlanner.hpp"
@@ -83,16 +84,7 @@ TEST(LargestFilledBox, CenterSplitsTheBoxInHalves)
     EXPECT_EQ(largestBoxCenter(VoxelMesh(2, 2, 2)), EMPTY_VOXEL);
 }
 
-TEST(CutHeuristic, SmoothingWeights)
-{
-    EXPECT_EQ(smoothingWeight(Index3(0, 0, 0)), 1.0);
-    EXPECT_EQ(smoothingWeight(Index3(1, 0, 0)), 1.0);
-    EXPECT_EQ(smoothingWeight(Index3(0, -1, 0)), 1.0);
-    EXPECT_EQ(smoothingWeight(Index3(1, -1, 0)), 0.5);
-    EXPECT_EQ(smoothingWeight(Index3(1, 1, -1)), 0.25);
-}
-
-TEST(CutHeuristic, BoundaryIsOneAndSmoothingAverages)
+TEST(CutHeuristic, BoundaryIsOne)
 {
     const CutBox box(makeBox(6, 6, 6));
     ASSERT_EQ(box.cubifiers.size(), 1u);
@@ -104,28 +96,21 @@ TEST(CutHeuristic, BoundaryIsOneAndSmoothingAverages)
         ASSERT_FALSE(std::isnan(h.scaledJacobian[v]));
         const bool boundary = mesh.neighbours(v).size() < 6;
         if (boundary)
-            EXPECT_EQ(h.boundedScaledJacobian[v], 1.0);
-        else
-            EXPECT_EQ(h.boundedScaledJacobian[v], h.scaledJacobian[v]);
+            EXPECT_EQ(h.cutHeuristic[v], 1.0);
+    }
 
-        // A weighted average of the values around.
-        double lo = 1e9, hi = -1e9, sum = 0.0, weights = 0.0;
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx)
-                {
-                    const VoxelId n = mesh.voxelAt(mesh.position(v) + Index3(dx, dy, dz));
-                    if (n == EMPTY_VOXEL)
-                        continue;
-                    lo = std::min(lo, h.boundedScaledJacobian[n]);
-                    hi = std::max(hi, h.boundedScaledJacobian[n]);
-                    const double w = smoothingWeight(Index3(dx, dy, dz));
-                    sum += w * h.boundedScaledJacobian[n];
-                    weights += w;
-                }
-        EXPECT_NEAR(h.smoothed[v], sum / weights, 1e-12);
-        EXPECT_GE(h.smoothed[v], lo - 1e-12);
-        EXPECT_LE(h.smoothed[v], hi + 1e-12);
+    // Every metric is the one of the voxel's hexahedron, but the scaled
+    // Jacobian and the normalized distortion are 1 on the boundary, and the
+    // heuristic is their mean.
+    const Cubifier& cubifier = box.cubifiers[0];
+    for (std::size_t hex = 0; hex < cubifier.hexes().size(); ++hex)
+    {
+        const VoxelId v = cubifier.hexVoxels()[hex];
+        const bool boundary = mesh.neighbours(v).size() < 6;
+        EXPECT_EQ(h.jacobian[v], cubifier.jacobians()[hex]);
+        EXPECT_EQ(h.scaledJacobian[v], boundary ? 1.0 : cubifier.scaledJacobians()[hex]);
+        EXPECT_EQ(h.normalizedDistortion[v], boundary ? 1.0 : cubifier.hexDistortions()[hex]);
+        EXPECT_DOUBLE_EQ(h.cutHeuristic[v], (h.scaledJacobian[v] + h.normalizedDistortion[v]) / 2.0);
     }
 }
 
@@ -148,7 +133,7 @@ TEST(CutHeuristic, RegionBoundariesAreOne)
             if (h.primary[n] != h.primary[id])
             {
                 ++acrossRegions;
-                EXPECT_EQ(h.boundedScaledJacobian[id], 1.0);
+                EXPECT_EQ(h.cutHeuristic[id], 1.0);
             }
         });
     EXPECT_GT(acrossRegions, 0);
@@ -163,9 +148,9 @@ TEST(CutPlanner, GrowsToASecondDualRegionAndCutsAtTheProjection)
     const VoxelMeshCutter& cutter = box.cutter;
     ASSERT_NE(plan.start, EMPTY_VOXEL);
 
-    // The start is the lowest smoothed value.
+    // The start is the lowest value.
     for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
-        EXPECT_GE(h.smoothed[v], h.smoothed[plan.start]);
+        EXPECT_GE(h.cutHeuristic[v], h.cutHeuristic[plan.start]);
 
     // Grown from the start, always next to the cluster before it; every
     // voxel but the last in the start's dual region, the last in another.
@@ -186,17 +171,13 @@ TEST(CutPlanner, GrowsToASecondDualRegionAndCutsAtTheProjection)
         EXPECT_TRUE(touches) << "voxel " << i << " is not next to the cluster before it";
     }
 
-    // The bounding box, and its axes from the longest, without the normal
-    // of the plane separating the two dual regions (the projection's face).
+    // The bounding box.
     const auto [lo, hi] = mesh.bounds(plan.cluster);
     EXPECT_TRUE((plan.lo == lo).all());
     EXPECT_TRUE((plan.hi == hi).all());
-    const Index3 size = hi - lo;
-    ASSERT_EQ(plan.axes.size(), 2u);
-    EXPECT_NE(plan.axes[0], plan.axes[1]);
-    for (const Axis axis : plan.axes)
-        EXPECT_NE(axis, plan.separatingAxis);
-    EXPECT_GE(size[axisIndex(plan.axes[0])], size[axisIndex(plan.axes[1])]);
+
+    // All three axes, in X, Y, Z order.
+    EXPECT_EQ(plan.axes, (std::vector<Axis>{Axis::X, Axis::Y, Axis::Z}));
     const int n = axisIndex(plan.separatingAxis);
     const double onGrid = (plan.projection[n] - mesh.origin()[n]) / mesh.voxelSize()[n];
     EXPECT_NEAR(onGrid, std::round(onGrid), 1e-9); // on the separating plane
@@ -254,4 +235,47 @@ TEST(CutPlanner, NoHeuristicNoPlan)
     const CutPlan plan = planNextCut(cutter, h);
     EXPECT_EQ(plan.start, EMPTY_VOXEL);
     EXPECT_TRUE(plan.cuts.empty());
+}
+
+TEST(CutPlanner, AverageScaledJacobianOverVoxelsWithAHexahedron)
+{
+    const CutBox box(makeBox(6, 6, 6));
+    const CutHeuristic h = computeCutHeuristic(box.cutter, box.cubifiers);
+    double sum = 0.0;
+    int count = 0;
+    for (const double value : h.scaledJacobian)
+        if (!std::isnan(value))
+        {
+            sum += value;
+            ++count;
+        }
+    ASSERT_GT(count, 0);
+    EXPECT_DOUBLE_EQ(averageScaledJacobian(h), sum / count);
+}
+
+TEST(VoxelMeshCutter, TryCutsInspectsThenRestores)
+{
+    CutBox box(makeBox(8, 6, 6));
+    VoxelMeshCutter& cutter = box.cutter;
+    const int cuts = cutter.cutCount();
+    const std::size_t duals = cutter.dualRegions().size();
+    const std::size_t primaries = cutter.primaryRegions().size();
+    const VoxelField<std::int32_t> before = cutter.dualRegionField();
+
+    const VoxelId seed = box.mesh.id(5, 2, 2);
+    std::size_t primariesDuring = 0;
+    cutter.tryCuts({{seed, Axis::X}}, [&] { primariesDuring = cutter.primaryRegions().size(); });
+    EXPECT_GT(primariesDuring, primaries);
+
+    EXPECT_EQ(cutter.cutCount(), cuts);
+    EXPECT_EQ(cutter.dualRegions().size(), duals);
+    EXPECT_EQ(cutter.primaryRegions().size(), primaries);
+    const VoxelField<std::int32_t> after = cutter.dualRegionField();
+    for (VoxelId v = 0; v < box.mesh.voxelCount(); ++v)
+        EXPECT_EQ(after(box.mesh.position(v)), before(box.mesh.position(v)));
+
+    // An invalid cut throws and leaves the cutter as it was too.
+    EXPECT_THROW(cutter.tryCuts({{seed, Axis::X}, {seed, Axis::X}}, [] {}), CutError);
+    EXPECT_EQ(cutter.cutCount(), cuts);
+    EXPECT_EQ(cutter.primaryRegions().size(), primaries);
 }

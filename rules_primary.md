@@ -1,40 +1,15 @@
-For the primary regions, the nodes and the paths (as currently implemented):
-- Per dual region (a leaf of the cut tree):
-  - Bounding box [lo, hi) of its voxels. Middle = (lo + hi) / 2, rounded down.
-  - Parents / children per axis: the other dual regions one face step away in the - / + direction.
-- Boxes (primary regions):
-  - A box is R, its children A (X), B (Y), C (Z), then AB (Y-child of A and X-child of B), AC, BC, and ABC (Z-child of AB, Y-child of AC, X-child of BC). Corner = dx + 2 dy + 4 dz.
-  - Every such combination is a box; one using the same dual region twice is dropped.
-  - A dual region being the same corner of two boxes: error.
-  - No box at all: error ("no primary region").
-- Voxels of the boxes:
-  - For each dual region and axis, look at which sides some box claims it on.
-  - Claimed on both sides of an axis: split through the node's plane on that axis (cells below the node go to the boxes on its - side).
-  - Claimed on one side: the whole region goes to that side.
-  - Each voxel thus gets a corner of its region and goes to the box claiming it. If none does, the voxel stays unclaimed.
-  - Unclaimed voxels are flooded breadth first from all claimed voxels at once: first within their own dual region, then across dual regions. Voxels never reached stay in no box.
-  - Check: each node must touch (in its 8 cells) a voxel of every box it is a corner of, otherwise error.
-- Nodes (one grid corner per dual region):
-  - Target per axis: the middle with a parent AND a child (or neither); lo with only a child; hi with only a parent.
-  - Split axes: those with a parent AND a child.
-  - A corner "touches every piece" if, for every combination of sides of the split axes, one of its 8 cells holds a voxel of the region there.
-  - Candidates: the corners of the region's voxels. Take the one closest to the target (squared distance) from the first non-empty list:
-    1. on the open surface, touching every piece, on the middle plane of every split axis
-    2. on the open surface, touching every piece
-    3. touching every piece, on the middle planes
-    4. touching every piece
-    5. any corner
-  - An inner region (a parent and a child on every axis) skips the open-surface condition.
-  - A corner is on the open surface if one of its 8 cells is empty or outside the grid.
-  - Ties: the first one found in voxel order.
-  - Edge case: split axes come from parents/children, but the voxel split uses the claimed sides; usually the same, not always.
-- Edges:
-  - One per pair of neighbouring box corners along an axis (the 12 edges of a box), from the lower dual region to the upper one.
-  - Boxes with the same pair share the edge; the edge records which boxes share it.
-  - Both nodes on the same grid corner: error.
-- Paths:
-  - Shortest path over grid corners from the lower node to the upper node.
-  - A grid edge is allowed only if each box sharing the edge owns 1 to 3 of the 4 cells around it (an empty cell belongs to no box).
-  - Cost: 1, or 1 - 0.05 along a sharp edge (1 or 3 of the 4 cells filled). Plus 10^6 if fewer than 4 boxes share the edge and the grid edge touches no empty cell (nor the grid's edge), so it leaves the open surface only when it has to.
-  - No allowed path: error.
-- Any error means no primary regions. During a cut, the cut is undone and the run stops with the capital-letters error, after writing the last valid state and the _failed_ files.
+To find the corners:
+
+- In order to find the node associated with a dual region R, let c be the corresponding corner of the polycube Q. The corner c is incident to a number of faces in Q that are perpendicular to one of the (signed) principal axes: −X,+X,−Y,+Y,−Z,+Z. Let L(c) be the set of face types of all faces incident to c in Q. Now consider a quadrangle q in R. We can also assign a label among {−X,+X,−Y,+Y,−Z,+Z}. Then, for each vertex v, we can similarly define L(v) as the set of all labels of quadrangles incident to v. We now define the similarity sc(v) of v with respect to c: sc(v) = |L(v)∩L(c)| −|L(v) \ L(c)| The candidate set C(R) simply consists of all vertices v in R that achieve the highest similarity score sc(v) over all vertices in R.
+- Given a general axis X, we define the loop regions shared by a region R as the set Z_X = {R_i...R_k} of all the region which are accesible by the 2 other axis child or parent adjacency without using an X adjacency. We first compute the smallest interval I such that there exists a vertex v in C(R_i) with x in I for all i in [1, k].
+- Now again consider a single loop region R. This loop region must be part of exactly one X-zone Z_x, one Y-zone Z_y, and one Z-zone Z_z. To choose the vertex v on which to place the corner of R, we simply pick the vertex v ∈ C(R) that is on the boundary surface of the voxel mesh and minimizes the Euclidean distance between p(v) and p* = {m(Z_x), m(Z_y), m(Z_z)}.
+
+To find the primary regions:
+
+- for each of the dual regions, the node acts as the "seperator" in each direction. therefore, the dual region is splitted in 8 regions delimited by the 3 cutting planes passing by the node. 
+- a primary region exists when 8 dual regions can be found in a 2x2x2 box adjacency way regardless of if they are connected to more other dual regions.
+- this primary region takes the subdual region that is associated with it and a flooding algorithm is used in order to distribute the missing voxels. this algorithm ensures that every primary region grows evenly in a balanced way.
+
+To find the edges:
+
+- between each adjacent nodes, we need to find an edge and ensure that this edge exists in every primary region that uses both of the nodes. therefore, we compute the surface intersection of the primary regions as a soup of edges. then, for each edge we associate a boolean value changeDirections which is 1 if the edge is adjacent to edges going to the 2 other directions but the one of the current edge. finally, we associate for each edge a distance d = 1 + changeDirections * 0.001 and we find the shortest path between the nodes using this metric
