@@ -165,9 +165,11 @@ TEST(VoxelMeshCutter, DualInfo)
     EXPECT_EQ(middle.parents[0].size(), 1u);
     EXPECT_EQ(middle.children[0].size(), 1u);
     EXPECT_TRUE(middle.parents[1].empty());
-    EXPECT_EQ(middle.target[0], 3);
-    EXPECT_EQ(cutter.dualInfo(*duals[0]).target[0], 0); // only a child: away from it
-    EXPECT_EQ(cutter.dualInfo(*duals[2]).target[0], 6); // only a parent: away from it
+    // No box: each region is its own zone, and its candidates are the
+    // corners touching none of its surface quads, at x = 2, 3 and 4. Of
+    // these equal intervals, the one nearest the middle of its box, x = 3.
+    EXPECT_DOUBLE_EQ(middle.target[0], 3.0);
+    EXPECT_TRUE((middle.node == Index3(3, 1, 1)).all());
     EXPECT_THROW(cutter.dualInfo(cutter.dualRoot()), std::invalid_argument);
 }
 

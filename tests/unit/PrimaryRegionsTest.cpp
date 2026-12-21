@@ -233,68 +233,28 @@ TEST(PrimaryRegions, NodeMatchesDualInfo)
         EXPECT_TRUE((cutter.node(*d) == cutter.dualInfo(*d).node).all());
 }
 
-TEST(PrimaryRegions, SharpEdgeBonus)
+TEST(PrimaryRegions, TargetIsTheMiddleOfTheZone)
 {
-    const VoxelMesh mesh = makeBox(2, 2, 2);
+    // Two boxes along X: the 4 regions of each slab are an X-zone. The middle
+    // ones are in a box on each side, so their candidates must touch both:
+    // x = 3 only.
+    const VoxelMesh mesh = makeBox(6, 2, 2);
     VoxelMeshCutter cutter(mesh);
-    EXPECT_DOUBLE_EQ(cutter.sharpEdgeBonus(), 0.05);
-    cutter.setSharpEdgeBonus(0.0);
-    EXPECT_DOUBLE_EQ(cutter.sharpEdgeBonus(), 0.0);
-    EXPECT_THROW(cutter.setSharpEdgeBonus(1.0), std::invalid_argument);
-    EXPECT_THROW(cutter.setSharpEdgeBonus(-0.1), std::invalid_argument);
-}
-
-TEST(PrimaryRegions, EdgePathsFollowSharpEdges)
-{
-    // A box with a raised block on part of its top: nodes of the top dual
-    // regions end up at different heights, so edges have to climb, and may
-    // do it along the surface's creases or across flat faces.
-    VoxelMesh mesh(6, 6, 8);
-    for (int k = 0; k < 6; ++k)
-        for (int j = 0; j < 6; ++j)
-            for (int i = 0; i < 6; ++i)
-                mesh.addVoxel(i, j, k);
-    for (int k = 6; k < 8; ++k)
-        for (int j = 0; j < 3; ++j)
-            for (int i = 0; i < 2; ++i)
-                mesh.addVoxel(i, j, k);
-
-    auto sharpCount = [&](const std::vector<VoxelMesh::Index>& path) {
-        int n = 0;
-        for (std::size_t i = 0; i + 1 < path.size(); ++i)
-        {
-            const Index3 a = mesh.cornerFromIndex(path[i]), b = mesh.cornerFromIndex(path[i + 1]);
-            int axis = 0;
-            while (a[axis] == b[axis])
-                ++axis;
-            n += mesh.isSharpEdge(a.min(b), static_cast<Axis>(axis));
-        }
-        return n;
-    };
-
-    VoxelMeshCutter plain(mesh), sharp(mesh);
-    plain.setSharpEdgeBonus(0.0);
-    for (VoxelMeshCutter* c : {&plain, &sharp})
+    cutXYZ(cutter, mesh.id(1, 0, 0));
+    cutter.cut(mesh.id(3, 0, 0), Axis::X);
+    cutter.computePrimaryRegions();
+    ASSERT_EQ(cutter.primaryRegions().size(), 2u);
+    for (const auto& info : cutter.dualInfos())
     {
-        cutXYZ(*c, mesh.id(2, 2, 2));
-        c->computePrimaryRegions();
-        ASSERT_EQ(c->primaryRegions().size(), 1u);
-        EXPECT_TRUE(primaryInvariants(*c));
+        EXPECT_DOUBLE_EQ(info.target[1], info.lo[1] == 0 && info.hi[1] == 1 ? 0.0 : 2.0);
+        if (info.hi[0] == 2)
+            EXPECT_DOUBLE_EQ(info.target[0], 0.0);
+        if (info.lo[0] == 2)
+            EXPECT_DOUBLE_EQ(info.target[0], 3.0);
+        if (info.lo[0] == 4)
+            EXPECT_DOUBLE_EQ(info.target[0], 6.0);
     }
-    ASSERT_EQ(plain.primaryEdges().size(), sharp.primaryEdges().size());
-
-    int plainSharp = 0, sharpSharp = 0;
-    for (std::size_t e = 0; e < sharp.primaryEdges().size(); ++e)
-    {
-        const auto& p = plain.primaryEdges()[e].path;
-        const auto& s = sharp.primaryEdges()[e].path;
-        // The small bonus only breaks ties here: same length, at least as sharp.
-        EXPECT_EQ(s.size(), p.size()) << "edge " << e;
-        EXPECT_GE(sharpCount(s), sharpCount(p)) << "edge " << e;
-        plainSharp += sharpCount(p);
-        sharpSharp += sharpCount(s);
-    }
-    EXPECT_GT(sharpSharp, plainSharp); // the bonus does change some paths here
+    EXPECT_TRUE(primaryInvariants(cutter));
 }
 
 TEST(PrimaryRegions, CoordinatesFollowAdjacency)

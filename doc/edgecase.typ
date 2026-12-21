@@ -43,6 +43,8 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
   [Edge path inside or on the surface], [Decided by the normals of the two dual regions, not by the number of boxes.], [Edge paths],
   [Surfaces touching at a corner], [A surface path cannot jump between two sheets that only touch at a point.], [Edge paths],
   [Tiny cut cluster], [A grown cluster must hold at least 5% of its primary region's voxels.], [Next cut],
+  [Node on its region's cut plane (B6)], [Node candidates must touch the region in every octant its boxes fill.], [Nodes],
+  [Crossing edge paths], [Paths avoid each other's corners and the nodes, re-traced up to 3 times.], [Edge paths],
 )
 
 = Missing corner at the first cut
@@ -103,7 +105,7 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
   and throw `NoPrimaryRegionError`. It is not a `CutError`, so the automatic
   loop does not try another axis: the run stops, writes the outputs of the last
   valid state, and writes the dual structure with the failing cuts applied
-  under `<prefix>_failed`, to see what went wrong.],
+  in the `fail/` directory, to see what went wrong.],
 )
 
 = Node that cannot be on the open surface
@@ -123,6 +125,9 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
   Inner regions (a parent and a child on every axis) skip the surface
   choices.],
 )
+
+
+#note[Superseded by `rules_primary.md`: nodes now come from the polycube corner labels and zones, and edge paths from the boundary soup (see the last three cases).]
 
 = Edge path inside or on the surface
 #code("src/PrimaryRegions.cpp: dualNormal, mayCrossInside, traceEdgePaths")
@@ -145,6 +150,9 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
   - otherwise it *must* stay on the open surface (and still on the boundary
     between its primary regions). No path: the primary regions fail.],
 )
+
+
+#note[Superseded by `rules_primary.md`: nodes now come from the polycube corner labels and zones, and edge paths from the boundary soup (see the last three cases).]
 
 = Surfaces touching at a corner
 #code("src/PrimaryRegions.cpp: CornerSheets, SurfaceSheetGraph")
@@ -175,6 +183,9 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
   the bunny with no automatic cut, one edge path now goes around (37 to 39 grid
   edges), and the inverted hexahedra drop from 3951 to 144.],
 )
+
+
+#note[Superseded by `rules_primary.md`: nodes now come from the polycube corner labels and zones, and edge paths from the boundary soup (see the last three cases).]
 
 = Tiny cut cluster
 #code("src/CutFinder.cpp: growLargeEnoughCluster, growUntilFourDualSide")
@@ -208,6 +219,41 @@ handled now. The algorithm itself is in `algorithm.typ`, the exported fields in
 #note[The bunny mesh tests (resolution 12) still fail, in the cut itself:
 "split sides do not cover their region" (`VoxelMeshCutter.cpp`). That is not one
 of the cases above and is not fixed yet.]
+
+= Node on its region's cut plane (B6)
+#code("src/PrimaryRegions.cpp: touchesFilledOctants, nodeCandidates")
+
+#case(
+  [B6 after 3 automatic steps, any cut of step 4: dual region 1 (y from 10 to
+  16) is a corner of a box on each side along Y. Its candidates $C(R)$ (best
+  similarity to its polycube corner) are on the edge $x = 0, z = 0$ at
+  $y = 11, 12, 14, 15, 16$, and the other regions of its Y-zone only have
+  candidates at $y = 16$.],
+  [The smallest interval of the zone is $[16, 16]$, so the node is at $y = 16$:
+  on the plane between the region and its child. Split through its node, the
+  whole region falls below the plane: the box above gets none of it, the node
+  touches no voxel of that box, and every cut was rejected ("node ... is not
+  in primary region ...").],
+  [$C(R)$ is taken among the vertices touching a voxel of the region in every
+  octant its boxes fill (all vertices if none does). Region 1's candidates are
+  then at $y = 11$ to $15$, and B6 runs its 8 steps with no rejected cut.],
+)
+
+= Crossing edge paths
+#code("src/PrimaryRegions.cpp: traceEdgePaths, pathsCross")
+
+#case(
+  [A box with a raised block on part of its top (`Cubifier.BumpedBoxStaysInsideUnitCube`):
+  the node at the top of the block is joined by an X edge going down the
+  block and by the vertical Z edge.],
+  [The shortest X path went down the block's vertical edge, along the Z path,
+  before turning: the two paths shared grid corners, which the
+  parametrization then puts on two box edges at once.],
+  [Stepping onto a node or a grid corner of another path costs $10^6$ more.
+  The edges are traced one after the other; while paths still cross, each is
+  traced again avoiding all the others (3 passes at most). The X path now
+  leaves the node along the top before going down.],
+)
 
 = Other changes
 

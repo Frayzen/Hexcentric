@@ -24,8 +24,10 @@ struct CutHeuristic {
   /// There, skin staircases spoil them whatever the parametrization.
   PerVoxel<double> scaledJacobian;
   PerVoxel<double> normalizedDistortion;
-  /// The heuristic: (normalizedDistortion + scaledJacobian) / 2, so 1 on the
-  /// boundary.
+  /// Cubifier::parametricVolumes(): V_hex.
+  PerVoxel<double> parametricVolume;
+  /// The heuristic: V_hex * (normalizedDistortion + scaledJacobian) / 2, so
+  /// V_hex on the boundary.
   PerVoxel<double> cutHeuristic;
 };
 
@@ -37,8 +39,8 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
 /// The next cut: a cluster grown from the lowest cutHeuristic until it
 /// reaches a second dual region; its barycenter projected onto the plane
 /// separating the two dual regions (A); per axis, a cut halfway between A and
-/// the furthest boundary. The caller tries each and keeps the one giving the
-/// highest averageScaledJacobian().
+/// the furthest boundary. The caller tries each allowed one and keeps the
+/// one giving the highest averageScaledJacobian().
 struct CutPlan {
   /// The voxel with the lowest cutHeuristic (ties: lowest id), or
   /// EMPTY_VOXEL when no voxel has one.
@@ -82,10 +84,12 @@ struct CutPlan {
     VoxelMesh::Index reach = 0;
     /// The boundary: center of the face where the walk stops.
     VoxelMesh::Vec3 boundary = VoxelMesh::Vec3::Zero();
-    /// The cut: between `seed` and its +axis neighbour, the grid plane
+    /// The cut between `seed` and its +axis neighbour on the grid plane
     /// nearest to halfway between the projection and the boundary (on a tie,
     /// the one nearer the projection), kept on a link of the walk.
-    VoxelMeshCutter::PlannedCut cut;
+    VoxelMeshCutter::PlannedCut halfway;
+    /// VoxelMeshCutter::canCut(): the seed is visible along both other axes.
+    bool allowed = false;
   };
   std::vector<AxisCut> cuts;
 };

@@ -27,7 +27,8 @@
   ([`inverted`], [1], [`1` if `jacobian <= 0`.]),
   ([`scaledJacobian`], [1], [Minimum over the 8 corners and the center of det(J) / (|J₀| |J₁| |J₂|), with J = d(u, v, w) / d(ξ, η, ζ), in \[−1, 1\] (`1` for a box, `<= 0` when degenerate); but `1` on the boundary: where a face neighbour is empty, outside the grid or in another primary region.]),
   ([`normalizedDistortion`], [1], [$min_"gauss" det(J) dot V_"ref" \/ V_"elem"$, with the same J at the 8 Gauss points, $V_"ref" = 8$ the volume of the reference hexahedron $[-1, 1]^3$ and $V_"elem"$ the hexahedron's volume in parametric space (the integral of $det(J)$): `1` for a parallelepiped, lower where the map is uneven; but `1` on the boundary.]),
-  ([`cutHeuristic`], [1], [The heuristic: (`normalizedDistortion` + `scaledJacobian`) / 2, so `1` on the boundary (@next-cut).]),
+  ([`parametricVolume`], [1], [$V_"hex"$: the hexahedron's volume in parametric space (the integral of $det(J)$); they sum to 1 over a primary region.]),
+  ([`cutHeuristic`], [1], [The heuristic: $V_"hex" dot$ (`normalizedDistortion` + `scaledJacobian`) / 2, so $V_"hex"$ on the boundary (@next-cut).]),
 )
 
 #align(center, text(18pt, weight: "bold")[Hexcentric: outputs reference])
@@ -48,9 +49,14 @@ hexcentric <tet-mesh.vtk|.vtu> [cuts=0] [minVoxelsPerAxis=32] [outputPrefix=out]
   A `.pvd` collection keeps its parts in `<prefix>_<name>/<prefix>_<name>_<i>.vtu`.
 - If a cut leaves no valid primary regions (the run stops with an error in
   capitals), the files of the last valid state are still written, and the
-  dual structure with the failing cut(s) applied anyway is written as
-  `<prefix>_failed_*` (voxels, dual and primary regions, cuts, nodes, edges,
+  dual structure with the failing cut(s) applied anyway is written in a
+  `fail/` directory next to the outputs, as `fail/<name>_*` for a prefix
+  `<dir>/<name>` (voxels, dual and primary regions, cuts, nodes, edges,
   skins; no parametric files).
+- Any other error stops the run and writes the state as it is (the last
+  valid one: a cut being tried is always undone) in `fail/`, as far as it can
+  be written: every file of the normal outputs whose export does not fail
+  itself. The cut being tried is printed.
 
 The first cut goes along X, Y and Z through the center of the largest filled
 box. Each automatic cut then starts from the cluster of lowest scaled
@@ -127,7 +133,7 @@ index).
   ([`dualChildren`], [3], [Per axis: dual regions across a cut on its high side.]),
   ([`dualNode`], [3], [World position of the dual region's node.]),
   ([`dualNodeCorner`], [3], [Grid corner of that node.]),
-  ([`dualTarget`], [3], [Grid corner the node aims for (@node).]),
+  ([`dualTarget`], [3], [Target $p^*$ of the node, in grid coordinates (@node).]),
   ([`isNode`], [1], [`1` if the voxel has its dual region's node as a corner.]),
   ([`primary`], [1], [Index of the voxel's primary region, or `-1`.]),
   ([`primaryCorner`], [1], [Which corner of its primary region the voxel's dual region is (@corners), or `-1`.]),
@@ -146,13 +152,11 @@ center of the largest filled box (see `algorithm.typ`).
 
 == Node target <node>
 
-Per axis: the middle of the dual region's bounding box if it has both a parent
-and a child (or neither), its low side if it has only a child, its high side
-if it has only a parent. The node is the grid corner closest to the target that
-touches the region on both sides of every axis where it may be split, and lies
-on the middle plane of the bounding box on those axes, so the region is split
-through its middle (if no corner qualifies, the middle-plane condition is
-dropped).
+$p^*$: per axis, the middle of the smallest interval holding a node candidate
+of every dual region of the region's zone along that axis (regions joined by
+box edges along the two other axes). The node is the candidate closest to it,
+on the open surface if one is (see `algorithm.typ`, "Dual region
+information").
 
 = Cuts: `_cuts.vtu`
 
@@ -170,7 +174,7 @@ One point per dual region, at its node.
 #fields(
   ([`dual`], [1], [Dual region index.]),
   ([`corner`], [3], [Grid corner of the node.]),
-  ([`target`], [3], [Grid corner it aims for (@node).]),
+  ([`target`], [3], [Target $p^*$ of the node, in grid coordinates (@node).]),
   ([`parents`], [3], [Per axis: parent count.]),
   ([`children`], [3], [Per axis: child count.]),
   ([`neighbours`], [1], [Neighbouring dual regions.]),
@@ -240,8 +244,9 @@ the adjacency graph of the primary regions.
 = Next cut: `_heuristic.vtu` and `_next_cut.vtu` <next-cut>
 
 How the next automatic step is chosen (`algorithm.typ`, "Choosing the next
-cut"): the mean of the normalized distortion and the scaled Jacobian, 1 on
-the primary regions' boundaries (`cutHeuristic`), then a cluster grown from its lowest value until it reaches a
+cut"): the parametric volume times the mean of the normalized distortion and
+the scaled Jacobian (both 1 on the primary regions' boundaries,
+`cutHeuristic`), then a cluster grown from its lowest value until it reaches a
 second dual region; its barycenter projected onto the faces the two dual
 regions share (A); per axis, a cut halfway between A and the furthest
 boundary, each tried and undone, keeping the one that leaves the highest

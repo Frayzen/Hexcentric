@@ -108,9 +108,10 @@ public:
     /// Per axis: dual regions across a cut on the -axis side (parents)
     /// and on the +axis side (children).
     std::array<RegionSet, 3> parents, children;
-    Index3 target;
-    /// The grid corner closest to `target` touching every piece the
-    /// region can be split into, on the middle planes of the split axes.
+    /// p*: per axis, the middle of the region's zone along it.
+    Eigen::Vector3d target = Eigen::Vector3d::Zero();
+    /// Of the grid corners most similar to the region's polycube corner, the
+    /// one closest to `target`, on the open surface if one of them is.
     Index3 node;
   };
 
@@ -188,7 +189,9 @@ public:
   std::uint8_t cutFaces(VoxelId id) const { return dual_.cutFaces[id]; }
 
   /// Works without computePrimaryRegions().
-  DualInfo dualInfo(const MeshRegion &dual) const;
+  DualInfo dualInfo(const MeshRegion &dual);
+  /// DualInfo of every dual region, in dualRegions() order.
+  std::vector<DualInfo> dualInfos();
 
   // --- Primary regions ----------------------------------------------------
 
@@ -197,12 +200,6 @@ public:
   /// of two boxes, a node is outside one of its boxes, or two nodes cannot
   /// be joined; previous results are then kept.
   void computePrimaryRegions();
-
-  /// How much cheaper a grid edge along a sharp edge of the surface is for
-  /// edge paths, in [0, 1). Default 0.05.
-  double sharpEdgeBonus() const { return sharpEdgeBonus_; }
-  /// Throws std::invalid_argument outside [0, 1).
-  void setSharpEdgeBonus(double bonus);
 
   /// Why the primary regions could not be rebuilt after the last cut, or empty.
   const std::string &primaryRegionError() const { return primaryRegionError_; }
@@ -272,5 +269,4 @@ private:
   DualStructure dual_;
   PrimaryStructure primary_;
   std::string primaryRegionError_;
-  double sharpEdgeBonus_ = 0.05;
 };

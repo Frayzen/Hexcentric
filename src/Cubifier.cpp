@@ -400,16 +400,19 @@ std::array<double, 8> Cubifier::gaussDistortions(const Hex &hex) const {
   return distortion;
 }
 
+double Cubifier::parametricVolume(const Hex &hex) const {
+  double volume = 0.0; // Gauss weights are all 1
+  for (const ShapeGradients &gradients : gaussPointGradients())
+    volume += parametricJacobian(hex, gradients).determinant();
+  return volume;
+}
+
 double Cubifier::hexDistortion(const Hex &hex) const {
   const double referenceVolume = 8.0; // [-1, 1]^3
-  double parametricVolume = 0.0;      // Gauss weights are all 1
   double minDeterminant = std::numeric_limits<double>::infinity();
-  for (const ShapeGradients &gradients : gaussPointGradients()) {
-    const double determinant = parametricJacobian(hex, gradients).determinant();
-    parametricVolume += determinant;
-    minDeterminant = std::min(minDeterminant, determinant);
-  }
-  return minDeterminant * referenceVolume / parametricVolume;
+  for (const ShapeGradients &gradients : gaussPointGradients())
+    minDeterminant = std::min(minDeterminant, parametricJacobian(hex, gradients).determinant());
+  return minDeterminant * referenceVolume / parametricVolume(hex);
 }
 
 void Cubifier::computeQuality() {
@@ -420,6 +423,7 @@ void Cubifier::computeQuality() {
                          worldJacobian(hex, centerGradients()).determinant() * voxelVolume);
     scaledJacobians_.push_back(scaledJacobian(hex));
     hexDistortions_.push_back(hexDistortion(hex));
+    parametricVolumes_.push_back(parametricVolume(hex));
     distortions_.push_back(gaussDistortions(hex));
     for (const double d : distortions_.back())
       maxDistortion_ = std::max(maxDistortion_, d);

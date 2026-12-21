@@ -118,28 +118,29 @@ std::vector<VoxelId> linkedWalk(const VoxelMeshCutter &cutter, VoxelId start, Ax
 /// The cut along `axis` halfway between the projection `point` (in the
 /// middle of the face of `face`) and the furthest boundary. `found` is false
 /// when neither side has a link to cut.
-CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &face,
-                            const Vec3 &point, Axis axis, bool &found) {
+CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &face, const Vec3 &point,
+                          Axis axis, bool &found) {
   const VoxelMesh &mesh = cutter.mesh();
   const int a = axisIndex(axis);
   // Both walks start from the face's voxel. Along the face's normal (the
   // separating axis), A is on the voxel's side, and the walk across the face
   // stops at once: the link there is cut.
-  const VoxelId up = face.voxel, down = face.voxel;
   // Positions along the axis in cells: cell L spans [L, L + 1].
   const double at = (point[a] - mesh.origin()[a]) / mesh.voxelSize()[a];
 
   CutPlan::AxisCut best;
   best.axis = axis;
   double bestDistance = -1.0;
+  double bestBoundary = 0.0;
   std::vector<VoxelId> bestWalk;
   for (const int dir : {+1, -1}) {
-    const std::vector<VoxelId> walk = linkedWalk(cutter, dir > 0 ? up : down, axis, dir);
+    const std::vector<VoxelId> walk = linkedWalk(cutter, face.voxel, axis, dir);
     const Index last = mesh.position(walk.back())[a];
     const double boundary = static_cast<double>(dir > 0 ? last + 1 : last);
     const double distance = std::abs(boundary - at);
     if (distance > bestDistance) {
       bestDistance = distance;
+      bestBoundary = boundary;
       best.direction = dir;
       best.reach = static_cast<Index>(walk.size()) - 1;
       best.boundary = mesh.voxelCenter(walk.back());
@@ -153,9 +154,7 @@ CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &fac
 
   // The grid plane q (between cells q - 1 and q) nearest to halfway; a cut
   // after cell q - 1, which must be a link of the walk.
-  const Index last = mesh.position(bestWalk.back())[a];
-  const double boundary = static_cast<double>(best.direction > 0 ? last + 1 : last);
-  const double halfway = (at + boundary) / 2.0;
+  const double halfway = (at + bestBoundary) / 2.0;
   const auto nearerProjection = [&](double x) {
     const double lower = std::floor(x), upper = std::ceil(x);
     if (x - lower != upper - x)
@@ -170,7 +169,7 @@ CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &fac
   const Index highestCut = lowestCut + best.reach - 1;
   const Index cutLayer = std::clamp(plane - 1, lowestCut, highestCut);
   // The seed is the walk's voxel on layer cutLayer.
-  best.cut = {bestWalk[static_cast<std::size_t>(std::abs(cutLayer - first))], axis};
+  best.halfway = {bestWalk[static_cast<std::size_t>(std::abs(cutLayer - first))], axis};
   return best;
 }
 
@@ -181,7 +180,7 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
   const VoxelMesh &mesh = cutter.mesh();
   CutHeuristic heuristic{PerVoxel<std::int32_t>(mesh, -1), PerVoxel<double>(mesh, noValue),
                          PerVoxel<double>(mesh, noValue),   PerVoxel<double>(mesh, noValue),
-                         PerVoxel<double>(mesh, noValue)};
+                         PerVoxel<double>(mesh, noValue),   PerVoxel<double>(mesh, noValue)};
 
   const VoxelField<std::int32_t> primaryField = cutter.primaryRegionField();
   for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
@@ -193,6 +192,7 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
       heuristic.jacobian[v] = cubifier.jacobians()[hex];
       heuristic.scaledJacobian[v] = cubifier.scaledJacobians()[hex];
       heuristic.normalizedDistortion[v] = cubifier.hexDistortions()[hex];
+      heuristic.parametricVolume[v] = cubifier.parametricVolumes()[hex];
     }
 
   for (VoxelId v = 0; v < mesh.voxelCount(); ++v) {
@@ -202,8 +202,9 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
       heuristic.scaledJacobian[v] = 1.0;
       heuristic.normalizedDistortion[v] = 1.0;
     }
-    heuristic.cutHeuristic[v] =
-        (heuristic.normalizedDistortion[v] + heuristic.scaledJacobian[v]) / 2.0;
+    heuristic.cutHeuristic[v] = heuristic.parametricVolume[v] *
+                                (heuristic.normalizedDistortion[v] + heuristic.scaledJacobian[v]) /
+                                2.0;
   }
 
   return heuristic;
@@ -237,9 +238,11 @@ CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic
   plan.separatingAxis = face.axis;
   for (const Axis axis : plan.axes) {
     bool found = false;
-    const CutPlan::AxisCut cut = halfwayCut(cutter, face, plan.projection, axis, found);
-    if (found)
-      plan.cuts.push_back(cut);
+    CutPlan::AxisCut cut = halfwayCut(cutter, face, plan.projection, axis, found);
+    if (!found)
+      continue;
+    cut.allowed = cutter.canCut(cut.halfway.seed, axis);
+    plan.cuts.push_back(cut);
   }
   return plan;
 }

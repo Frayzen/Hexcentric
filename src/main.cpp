@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -150,18 +151,24 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
     return false;
   }
   // Each axis is tried and undone; the one leaving the highest average scaled
-  // Jacobian is kept. If none works and some failed for want of primary
-  // regions, that error stops the run (with `attempt` set to its cut, for
-  // the failure outputs).
+  // Jacobian is kept. `attempt` is the cut being tried, for the failure
+  // outputs. If none works and some failed for want of primary regions, that
+  // error stops the run, with `attempt` set to its cut.
   std::optional<NoPrimaryRegionError> noPrimary;
+  Attempt noPrimaryAttempt;
   std::optional<VoxelMeshCutter::PlannedCut> best;
   double bestAverage = 0.0;
   for (const CutPlan::AxisCut &axisCut : plan.cuts) {
-    const VoxelMeshCutter::PlannedCut &cut = axisCut.cut;
+    const VoxelMeshCutter::PlannedCut &cut = axisCut.halfway;
     std::cout << "  along " << axisName(cut.axis) << ": furthest boundary on the "
               << (axisCut.direction > 0 ? "+" : "-") << " side, " << axisCut.reach
               << " voxels away; cut after voxel " << formatCell(cutter.mesh().position(cut.seed))
               << ": ";
+    if (!axisCut.allowed) {
+      std::cout << "NOT ALLOWED, the seed does not see a cut along every other axis\n";
+      continue;
+    }
+    attempt = {cut};
     try {
       const double average = averageScaledJacobianAfter(cutter, cut);
       std::cout << "average scaled Jacobian " << average << "\n";
@@ -175,17 +182,21 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
       std::cout << "REJECTED, " << e.what() << "\n";
       if (!noPrimary) {
         noPrimary = e;
-        attempt = {cut};
+        noPrimaryAttempt = {cut};
       }
     }
   }
   if (best) {
-    std::cout << "  keeping the cut along " << axisName(best->axis) << "\n";
+    std::cout << "  keeping the cut along " << axisName(best->axis) << " after voxel "
+              << formatCell(cutter.mesh().position(best->seed)) << "\n";
+    attempt = {*best};
     cutter.cutValid(best->seed, best->axis);
     return true;
   }
-  if (noPrimary)
+  if (noPrimary) {
+    attempt = noPrimaryAttempt;
     throw *noPrimary;
+  }
   std::cout << "  no axis worked, stopping\n";
   return false;
 }
@@ -204,10 +215,27 @@ void writeOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifier
   printWritten(exportParametric(cubifiers, heuristic, prefix));
 }
 
+/// `prefix` in a fail/ directory next to it, created: out/run -> out/fail/run.
+std::string failPrefix(const std::string &prefix) {
+  const std::filesystem::path path(prefix);
+  const std::filesystem::path directory = path.parent_path() / "fail";
+  std::filesystem::create_directories(directory);
+  return (directory / path.filename()).string();
+}
+
+/// Runs one export of a failed run; its own failure is reported, not thrown,
+/// so that the others are still written.
+template <typename Export> void tryExport(const char *what, Export &&write) {
+  try {
+    printWritten(write());
+  } catch (const std::exception &e) {
+    std::cerr << "Could not write the " << what << ": " << e.what() << "\n";
+  }
+}
+
 /// After a NoPrimaryRegionError: the outputs of the last valid state (which
-/// cutValid restored), then, under `prefix`_failed, the dual structure with
-/// the failing cuts applied anyway (no primary regions, so no parametric
-/// output).
+/// cutValid restored), then, under fail/, the dual structure with the failing
+/// cuts applied anyway (no primary regions, so no parametric output).
 void writeFailureOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
                          const Attempt &failed, const std::string &prefix) {
   writeOutputs(cutter, cubifiers, prefix);
@@ -219,7 +247,29 @@ void writeFailureOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &c
     }
   }
   printSummary(cutter);
-  printWritten(exportAll(cutter, prefix + "_failed"));
+  tryExport("failed state", [&] { return exportAll(cutter, failPrefix(prefix)); });
+}
+
+/// After any other error: the state as it is, under fail/, as far as it can
+/// be written.
+void writeStateAsIs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
+                    const Attempt &attempt, const std::string &prefix) {
+  if (!attempt.empty()) {
+    std::cerr << "While trying the cut(s):";
+    for (const VoxelMeshCutter::PlannedCut &cut : attempt)
+      std::cerr << " " << axisName(cut.axis) << " after voxel "
+                << formatCell(cutter.mesh().position(cut.seed));
+    std::cerr << "\n";
+  }
+  const std::string failed = failPrefix(prefix);
+  tryExport("dual and primary regions", [&] { return exportAll(cutter, failed); });
+  tryExport("next cut", [&] {
+    const CutHeuristic heuristic = computeCutHeuristic(cutter, cubifiers);
+    return exportCutPlan(cutter.mesh(), heuristic, planNextCut(cutter, heuristic), failed);
+  });
+  tryExport("parametric space", [&] {
+    return exportParametric(cubifiers, computeCutHeuristic(cutter, cubifiers), failed);
+  });
 }
 
 } // namespace
@@ -251,6 +301,10 @@ int main(int argc, char **argv) {
     } catch (const NoPrimaryRegionError &e) {
       std::cerr << "Error: " << e.what() << "\n";
       writeFailureOutputs(cutter, cubifiers, attempt, args.outputPrefix);
+      return 1;
+    } catch (const std::exception &e) {
+      std::cerr << "Error: " << e.what() << "\n";
+      writeStateAsIs(cutter, cubifiers, attempt, args.outputPrefix);
       return 1;
     }
 

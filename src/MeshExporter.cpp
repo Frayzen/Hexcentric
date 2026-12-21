@@ -27,10 +27,12 @@ void writePolylines(const std::vector<Polyline>& lines, const std::string& path,
 }
 
 void writePoints(const std::vector<Eigen::Vector3d>& points, const std::string& path,
-                 const std::vector<IntField>& fields)
+                 const std::vector<IntField>& fields, const std::vector<RealField>& realFields)
 {
     VtuGrid grid;
     for (const Eigen::Vector3d& p : points)
         grid.addCell(VTK_VERTEX, {grid.addPoint(p)});
+    for (const RealField& field : realFields)
+        grid.addCellField(field);
     addFieldsAndWrite(grid, fields, path);
 }

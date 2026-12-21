@@ -40,13 +40,10 @@ struct DualTable
     std::vector<int> primaryCount; // per dual: primary regions it is a corner of
 
     explicit DualTable(VoxelMeshCutter& cutter)
-        : duals(cutter.dualRegions()), primaryCount(duals.size(), 0)
+        : duals(cutter.dualRegions()), infos(cutter.dualInfos()), primaryCount(duals.size(), 0)
     {
         for (std::size_t d = 0; d < duals.size(); ++d)
-        {
             indexOf[duals[d]] = static_cast<int>(d);
-            infos.push_back(cutter.dualInfo(*duals[d]));
-        }
         for (const auto& primary : cutter.primaryRegions())
             for (const MeshRegion* dual : primary.duals)
                 ++primaryCount[indexOf.at(dual)];
@@ -63,7 +60,7 @@ struct CutterVoxelFields
           dual(mesh, -1), dualVoxels(mesh, 0),
           dualNeighbours(mesh, 0), dualParents(mesh, Vec3i::Zero()), dualChildren(mesh, Vec3i::Zero()),
           dualNode(mesh, Eigen::Vector3d::Zero()), dualNodeCorner(mesh, Vec3i::Constant(-1)),
-          dualTarget(mesh, Vec3i::Constant(-1)), isNode(mesh, 0), primaryCorner(mesh, -1)
+          dualTarget(mesh, Eigen::Vector3d::Zero()), isNode(mesh, 0), primaryCorner(mesh, -1)
     {
     }
 
@@ -96,8 +93,8 @@ struct CutterVoxelFields
     VoxelField<std::int32_t> boundaryDepth, boundaryManhattan;
     VoxelField<std::int32_t> dual, dualVoxels, dualNeighbours;
     VoxelField<Vec3i> dualParents, dualChildren;
-    VoxelField<Eigen::Vector3d> dualNode;
-    VoxelField<Vec3i> dualNodeCorner, dualTarget;
+    VoxelField<Eigen::Vector3d> dualNode, dualTarget;
+    VoxelField<Vec3i> dualNodeCorner;
     VoxelField<std::int32_t> isNode;
     VoxelField<std::int32_t> primary, primaryCorner;
 };
@@ -144,7 +141,7 @@ void fillDualFields(const VoxelMeshCutter& cutter, const DualTable& table, Cutte
             fields.dualChildren(ijk) = toVec3i(regionCountPerAxis(info.children));
             fields.dualNode(ijk) = mesh.cornerPosition(info.node);
             fields.dualNodeCorner(ijk) = toVec3i(info.node);
-            fields.dualTarget(ijk) = toVec3i(info.target);
+            fields.dualTarget(ijk) = info.target;
             const Index3 nodeOffset = info.node - ijk;
             fields.isNode(ijk) = (nodeOffset >= 0).all() && (nodeOffset <= 1).all() ? 1 : 0;
         }
@@ -202,7 +199,8 @@ std::string writeCuts(const VoxelMeshCutter& cutter, const std::string& prefix)
 std::string writeNodes(const VoxelMeshCutter& cutter, const DualTable& table, const std::string& prefix)
 {
     std::vector<Eigen::Vector3d> points;
-    IntField index("dual"), corner("corner", {}, 3), target("target", {}, 3), parents("parents", {}, 3),
+    RealField target("target", {}, 3);
+    IntField index("dual"), corner("corner", {}, 3), parents("parents", {}, 3),
         children("children", {}, 3), neighbours("neighbours"), voxels("voxels"), primaries("primaries");
     for (std::size_t d = 0; d < table.duals.size(); ++d)
     {
@@ -218,7 +216,7 @@ std::string writeNodes(const VoxelMeshCutter& cutter, const DualTable& table, co
         primaries.add(table.primaryCount[d]);
     }
     writePoints(points, prefix + "_nodes.vtu",
-                {index, corner, target, parents, children, neighbours, voxels, primaries});
+                {index, corner, parents, children, neighbours, voxels, primaries}, {target});
     return prefix + "_nodes.vtu";
 }
 
@@ -296,7 +294,8 @@ template <typename AddField>
 void addMetricFields(const CutHeuristic& heuristic, const std::vector<VoxelId>& voxels, AddField&& add)
 {
     RealField jacobian("jacobian"), scaledJacobian("scaledJacobian"),
-        normalizedDistortion("normalizedDistortion"), cutHeuristic("cutHeuristic");
+        normalizedDistortion("normalizedDistortion"), parametricVolume("parametricVolume"),
+        cutHeuristic("cutHeuristic");
     IntField inverted("inverted");
     for (const VoxelId v : voxels)
     {
@@ -304,12 +303,14 @@ void addMetricFields(const CutHeuristic& heuristic, const std::vector<VoxelId>& 
         inverted.add(heuristic.jacobian[v] <= 0.0 ? 1 : 0);
         scaledJacobian.add(heuristic.scaledJacobian[v]);
         normalizedDistortion.add(heuristic.normalizedDistortion[v]);
+        parametricVolume.add(heuristic.parametricVolume[v]);
         cutHeuristic.add(heuristic.cutHeuristic[v]);
     }
     add(jacobian);
     add(inverted);
     add(scaledJacobian);
     add(normalizedDistortion);
+    add(parametricVolume);
     add(cutHeuristic);
 }
 
@@ -432,7 +433,7 @@ std::vector<std::string> exportCutPlan(const VoxelMesh& mesh, const CutHeuristic
     }
     for (const CutPlan::AxisCut& cut : plan.cuts)
     {
-        points.push_back(mesh.voxelCenter(cut.cut.seed));
+        points.push_back(mesh.voxelCenter(cut.halfway.seed));
         role.add(CutSeed);
     }
     for (const VoxelId v : plan.cluster)
@@ -459,6 +460,7 @@ std::vector<std::string> exportCutPlan(const VoxelMesh& mesh, const CutHeuristic
         role.add(Boundary);
         axis.add(axisIndex(cut.axis));
     }
+
     const std::string pointPath = prefix + "_next_cut.vtu";
     writePoints(points, pointPath, {role, axis});
     return {voxelPath, pointPath};

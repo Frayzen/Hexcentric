@@ -86,6 +86,10 @@ public:
     /// det(J)). 1 for a parallelepiped, lower where the map is uneven.
     const std::vector<double>& hexDistortions() const { return hexDistortions_; }
 
+    /// V_hex: volume of the hexahedron in parametric space, the integral of
+    /// det(J) over [-1, 1]^3. They sum to 1 over a primary region.
+    const std::vector<double>& parametricVolumes() const { return parametricVolumes_; }
+
     /// det(d(u, v, w) / dx) at the 8 Gauss points (VTK_HEXAHEDRON order).
     const std::vector<std::array<double, 8>>& distortions() const { return distortions_; }
     double maxDistortion() const { return maxDistortion_; }
@@ -136,6 +140,7 @@ private:
     Eigen::Matrix3d parametricJacobian(const Hex& hex, const ShapeGradients& gradients) const;
     double scaledJacobian(const Hex& hex) const;
     std::array<double, 8> gaussDistortions(const Hex& hex) const;
+    double parametricVolume(const Hex& hex) const;
     double hexDistortion(const Hex& hex) const;
 
     const VoxelMeshCutter& cutter_;
@@ -148,6 +153,7 @@ private:
     std::vector<double> jacobians_;
     std::vector<double> scaledJacobians_;
     std::vector<double> hexDistortions_;
+    std::vector<double> parametricVolumes_;
     std::vector<std::array<double, 8>> distortions_;
     double maxDistortion_ = 0.0;
     double heuristicPower_ = 10.0;

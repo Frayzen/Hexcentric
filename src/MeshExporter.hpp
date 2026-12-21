@@ -33,4 +33,4 @@ void writePolylines(const std::vector<Polyline>& lines, const std::string& path,
 
 /// One VTK_VERTEX cell per point.
 void writePoints(const std::vector<Eigen::Vector3d>& points, const std::string& path,
-                 const std::vector<IntField>& fields = {});
+                 const std::vector<IntField>& fields = {}, const std::vector<RealField>& realFields = {});

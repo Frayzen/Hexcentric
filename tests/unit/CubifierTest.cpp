@@ -139,6 +139,9 @@ TEST(Cubifier, BoxMapsLinearly)
     // its volume over the reference's, so the distortion is 1.
     for (const double d : c.hexDistortions())
         EXPECT_NEAR(d, 1.0, 1e-9);
+    // 4 x 4 x 4 equal cubes filling the unit cube.
+    for (const double volume : c.parametricVolumes())
+        EXPECT_NEAR(volume, 1.0 / 64.0, 1e-9);
 }
 
 TEST(Cubifier, EachOfEightBoxesMapsLinearly)
