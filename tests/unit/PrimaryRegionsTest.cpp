@@ -321,7 +321,36 @@ VoxelMesh boxWithoutCorner()
     return mesh;
 }
 
+/// A 6 x 6 x 6 box with a 2 x 2 x 2 bump on top of its low corner
+/// (x, y < 2, z in [6, 8)).
+VoxelMesh boxWithBump()
+{
+    VoxelMesh mesh(6, 6, 8);
+    for (int k = 0; k < 8; ++k)
+        for (int j = 0; j < 6; ++j)
+            for (int i = 0; i < 6; ++i)
+                if (k < 6 || (i < 2 && j < 2))
+                    mesh.addVoxel(i, j, k);
+    return mesh;
+}
+
 } // namespace
+
+TEST(PrimaryRegions, CornerRegionsOfOneBoxAreClaimedWhole)
+{
+    // Each of the 8 dual regions is a corner of the only box, with a side
+    // missing along every axis: the box takes it whole, wherever its node is
+    // (the bump's region included).
+    const VoxelMesh mesh = boxWithBump();
+    VoxelMeshCutter cutter(mesh);
+    const VoxelId v = mesh.id(2, 2, 2);
+    cutter.cutValid({{v, Axis::X}, {v, Axis::Y}, {v, Axis::Z}});
+    ASSERT_EQ(cutter.primaryRegions().size(), 1u);
+    EXPECT_EQ(cutter.unclaimedVoxelCount(), 0u);
+    const auto claimed = cutter.claimedPrimaryRegionField();
+    for (VoxelId id = 0; id < mesh.voxelCount(); ++id)
+        EXPECT_EQ(claimed(mesh.position(id)), 0) << "voxel " << id;
+}
 
 TEST(ValidCuts, FirstCutNeedsAllThreeAxes)
 {

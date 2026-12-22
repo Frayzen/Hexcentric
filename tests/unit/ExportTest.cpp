@@ -110,7 +110,7 @@ TEST(Export, ExportAllWritesEveryFile)
 
     const std::string prefix = dir.file("out");
     const auto files = exportAll(cutter, prefix);
-    EXPECT_EQ(files.size(), 7u);
+    EXPECT_EQ(files.size(), 8u);
     for (const auto& f : files)
         EXPECT_TRUE(std::filesystem::exists(f)) << f;
 
@@ -118,6 +118,15 @@ TEST(Export, ExportAllWritesEveryFile)
     EXPECT_EQ(pvdParts(prefix + "_primary.pvd"), 1);
     EXPECT_EQ(pvdParts(prefix + "_primary_skins.pvd"), 1);
     EXPECT_TRUE(std::filesystem::exists(prefix + "_dual/out_dual_7.vtu"));
+
+    // A full box split through its center: every voxel is claimed.
+    const auto beforeFlooding = readVtu(prefix + "_before_flooding.vtu");
+    EXPECT_EQ(beforeFlooding->GetNumberOfCells(), 64);
+    vtkDataArray* claimed = beforeFlooding->GetCellData()->GetArray("primary");
+    ASSERT_NE(claimed, nullptr);
+    EXPECT_TRUE(beforeFlooding->GetCellData()->HasArray("dual"));
+    for (vtkIdType c = 0; c < claimed->GetNumberOfTuples(); ++c)
+        EXPECT_EQ(claimed->GetTuple1(c), 0);
 
     const auto voxels = readVtu(prefix + "_voxels.vtu");
     EXPECT_EQ(voxels->GetNumberOfCells(), 64);

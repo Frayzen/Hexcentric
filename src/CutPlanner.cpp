@@ -201,6 +201,8 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
     if (onRegionBoundary(mesh, heuristic.primary, v)) {
       heuristic.scaledJacobian[v] = 1.0;
       heuristic.normalizedDistortion[v] = 1.0;
+      heuristic.cutHeuristic[v] = 1.0;
+      continue;
     }
     heuristic.cutHeuristic[v] = heuristic.parametricVolume[v] *
                                 (heuristic.normalizedDistortion[v] + heuristic.scaledJacobian[v]) /

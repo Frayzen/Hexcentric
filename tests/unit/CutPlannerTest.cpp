@@ -96,12 +96,13 @@ TEST(CutHeuristic, BoundaryIsOne)
         ASSERT_FALSE(std::isnan(h.scaledJacobian[v]));
         const bool boundary = mesh.neighbours(v).size() < 6;
         if (boundary)
-            EXPECT_DOUBLE_EQ(h.cutHeuristic[v], h.parametricVolume[v]);
+            EXPECT_EQ(h.cutHeuristic[v], 1.0);
     }
 
     // Every metric is the one of the voxel's hexahedron, but the scaled
-    // Jacobian and the normalized distortion are 1 on the boundary, and the
-    // heuristic is their mean times the parametric volume.
+    // Jacobian, the normalized distortion and the heuristic are 1 on the
+    // boundary; elsewhere the heuristic is their mean times the parametric
+    // volume.
     const Cubifier& cubifier = box.cubifiers[0];
     for (std::size_t hex = 0; hex < cubifier.hexes().size(); ++hex)
     {
@@ -111,8 +112,9 @@ TEST(CutHeuristic, BoundaryIsOne)
         EXPECT_EQ(h.scaledJacobian[v], boundary ? 1.0 : cubifier.scaledJacobians()[hex]);
         EXPECT_EQ(h.normalizedDistortion[v], boundary ? 1.0 : cubifier.hexDistortions()[hex]);
         EXPECT_EQ(h.parametricVolume[v], cubifier.parametricVolumes()[hex]);
-        EXPECT_DOUBLE_EQ(h.cutHeuristic[v], h.parametricVolume[v] *
-                                                (h.scaledJacobian[v] + h.normalizedDistortion[v]) / 2.0);
+        if (!boundary)
+            EXPECT_DOUBLE_EQ(h.cutHeuristic[v], h.parametricVolume[v] *
+                                                    (h.scaledJacobian[v] + h.normalizedDistortion[v]) / 2.0);
     }
 }
 

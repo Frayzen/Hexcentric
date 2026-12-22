@@ -2,6 +2,7 @@
 
 #include "Flooder.hpp"
 
+#include <cstdlib>
 #include <cassert>
 #include <cctype>
 #include <numeric>
@@ -73,6 +74,7 @@ VoxelMeshCutter::VoxelMeshCutter(const VoxelMesh &mesh)
 VoxelMeshCutter::PrimaryStructure VoxelMeshCutter::noPrimaryRegions() const {
   PrimaryStructure none;
   none.primaryOf = PerVoxel<std::int32_t>(mesh_, -1);
+  none.claimedPrimaryOf = PerVoxel<std::int32_t>(mesh_, -1);
   return none;
 }
 
@@ -88,7 +90,13 @@ bool VoxelMeshCutter::canCut(VoxelId id, Axis axis) const {
   if (!isLinked(id, axis, +1))
     return false;
   const unsigned otherAxes = 7u & ~(1u << axisIndex(axis));
-  return (visibility(id) & otherAxes) == otherAxes;
+  if ((visibility(id) & otherAxes) != otherAxes)
+    return false;
+  const VoxelMesh::Index plane = mesh_.position(id)[axisIndex(axis)] + 1;
+  for (int cut = 0; cut < cutCount(); ++cut)
+    if (cutAxis(cut) == axis && std::abs(plane - cutPlane(cut)) <= 1)
+      return false;
+  return true;
 }
 
 const VoxelMeshCutter::RegionSet &VoxelMeshCutter::dualNeighbours(const MeshRegion &region) const {
@@ -143,6 +151,7 @@ void VoxelMeshCutter::cut(VoxelId seed, Axis axis) {
   updateRegionConnectivity(replaceSplitRegions(splits));
   markVisible(surface, axis);
   dual_.cutAxes.push_back(axis);
+  dual_.cutPlanes.push_back(mesh_.position(seed)[axisIndex(axis)] + 1);
   rebuildPrimaryRegions();
 }
 

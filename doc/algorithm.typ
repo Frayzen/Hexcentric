@@ -151,8 +151,10 @@ along both other axes: it "sees" a cut of each other axis. A voxel is visible
 along $b$ when a straight line of voxels along $b$ joins it to a cut normal
 to $b$: after each cut, from every voxel of its surface (the 2D flood), the
 voxels in line with it along the cut's axis are marked, both ways, up to the
-mesh's boundary (through other cuts). The first cut does not use it (nothing
-is visible yet); automatic cuts do.
+mesh's boundary (through other cuts). The cut's plane must also be more than
+1 voxel away from the plane of every other cut normal to $a$ (the plane of
+a cut is its seed's coordinate along $a$ plus 1). The first cut does not use
+it (nothing is visible yet); automatic cuts do.
 
 = Primary regions <primary>
 #code("VoxelMeshCutter::computePrimaryRegions, src/PrimaryRegions.cpp")
@@ -180,10 +182,7 @@ Nodes are placed once the boxes are known (below):
   labels (outward normals) of the region's quads on the mesh's surface
   incident to $v$.
 + *Similarity*: $s_c (v) = |L(v) inter L(c)| - |L(v) without L(c)|$.
-+ *Candidates* $C(R)$: the vertices with the highest similarity. Edge case:
-  only among the vertices touching a voxel of the region in every filled
-  octant, if any does; otherwise a box could get no voxel of the region when
-  it is split through its node (e.g. a node on the region's cut plane).
++ *Candidates* $C(R)$: the vertices with the highest similarity.
 + *Zones*: along an axis $a$, the regions joined by box edges along the two
   other axes share their polycube coordinate on $a$: they form a zone $Z_a$
   (a region in no box is a zone of its own). $m(Z_a)$ is the middle of the
@@ -219,10 +218,19 @@ voxel below the plane on axis $a$ is at the high end of its box along $a$.
 Each voxel thus maps to one corner number; it joins the box claiming that
 corner of its dual region, if any.
 
+*Extension*: along an axis where the region has no child or no parent (no
+dual region on one side), all its boxes are on the same side of the node, so
+the plane orthogonal to that axis is not used: each box's octant extends
+across it through the whole region. With 1 such axis a box takes a quarter
+of the region, with 2 a half (on its side of the remaining plane), with 3
+the whole region. The boxes sharing a region differ only along axes whose
+plane is used, so the extended parts never overlap (`extendClaims` checks
+it).
+
 == Leftovers: flooding
 
-The pieces claimed by no box (a combination of sides no box has, or a whole
-dual region that is a corner of no box) are flooded from the claimed voxels,
+The pieces still claimed by no box (a combination of sides no box has along
+the planes used, or a whole dual region that is a corner of no box) are flooded from the claimed voxels,
 breadth first over face neighbours, from all claimed voxels at once (in voxel
 order), so that every primary region grows evenly. Only voxels no primary
 region can reach (a separate part of the mesh) stay in none.
@@ -253,11 +261,6 @@ along an axis $a$):
 
 The nodes computed with the dual information (above).
 
-== Node check
-
-For every box and every corner: the corner's node must be a corner of one of
-the box's voxels. Otherwise: error.
-
 == Edge paths
 
 + Each pair of neighbouring box corners (12 per box) is a primary edge,
@@ -265,16 +268,25 @@ the box's voxels. Otherwise: error.
   corners along the same axis (1 box on the mesh's surface, up to 4 inside).
 + Its path is a cheapest path (Dijkstra over grid corners, 6 neighbours each)
   from the node of the lower dual region to the node of the upper one.
-+ *Boundary soup*: the grid edges where all the primary regions sharing the
-  edge meet: each owns some but not all (1 to 3) of the 4 voxels around the
++ *Shared surface*: the grid edges on the skin of every primary region sharing
+  the edge: each owns some but not all (1 to 3) of the 4 voxels around the
   grid edge. For an inner edge, that is the line where its 4 primary regions
   meet; on a face, where 2 meet; on the surface, the region's own boundary.
-+ *Cost* $d = 1 - 0.001 dot "changeDirections"$, where changeDirections is 1
-  when the grid edge touches soup edges along both other axes.
-+ *No crossing* (edge case): stepping onto a node or a grid corner of another
-  path costs $10^6$ more. The edges are traced one after the other; while
-  paths still cross, each is traced again avoiding all the others (3 passes
-  at most).
++ *Cost*: 1 minus the reducers of the grid edge: 0.2 if it is *sharp*, 0.5
+  if it is on the boundary of the voxel mesh (one of the 4 cells around it
+  empty or outside the grid); both apply together (0.3). Sharp: in the skin
+  of at least one primary region sharing the edge, the quads at the grid edge
+  have distinct normals, i.e. the region does not own exactly 2 side by side
+  voxels of the 4 around it.
++ *Order*: the edges are traced from the shortest to the longest, by the
+  Euclidean distance between their nodes (ties: creation order).
++ *No reuse*: a path goes through no grid corner of a path traced before it,
+  but its own two nodes.
++ *Reserved directions*: at a node, each edge goes in a signed parametric
+  direction ($+a$ at its lower node, $-a$ at its upper node, $a$ its axis).
+  A path may not leave or enter a node by a grid step in a direction of
+  another edge of that node: that direction is reserved for it. All the
+  node's edges count, traced yet or not.
 + No path: error. Two nodes at the same corner: error.
 
 == Skin sides
@@ -355,8 +367,7 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
   `scaledJacobian` and `normalizedDistortion`). There the skin's staircases
   spoil them whatever the parametrization, and would otherwise always win.
 + *Heuristic*: $V_"hex" dot ("normalizedDistortion" + "scaledJacobian") \/ 2$,
-  both with the boundary set to 1, so $V_"hex"$ on the boundary
-  (`cutHeuristic`). $V_"hex"$ is the hexahedron's volume in parametric space
+  set to 1 on the boundary (`cutHeuristic`). $V_"hex"$ is the hexahedron's volume in parametric space
   (the integral of $det(J)$, exported as `parametricVolume`).
 + *Start*: the voxel with the lowest `cutHeuristic` over all primary regions
   (ties: lowest voxel id).
@@ -389,10 +400,10 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
   The average is the mean of the exported `scaledJacobian` (1 on the
   primary regions' boundaries) over every voxel with a hexahedron. The cut
   giving the highest average is kept (ties: first in X, Y, Z order) and made
-  with `cutValid`. A cut that does not work, a `CutError` or a
-  `NoPrimaryRegionError` (no primary region can be built after it), takes no
-  part. If none works: stop, with the `NoPrimaryRegionError` if there was
-  one (the failure outputs then show the first cut that gave it).
+  with `cutValid`. A cut that does not work (`CutError`) takes no part. A
+  cut after which no primary region can be built (`NoPrimaryRegionError`),
+  or any other error, stops the run at once: the failure outputs write the
+  state with that cut applied in `fail/`. If no axis works: stop.
 + *End*: the run prints the average scaled Jacobian of the final primary
   regions as `AVERAGE SCALED JACOBIAN : <value>`.
 

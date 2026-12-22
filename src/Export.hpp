@@ -12,8 +12,8 @@
 // `<prefix>_*`. doc/main.typ lists their fields and values. Each function
 // returns the paths written and throws std::runtime_error on failure.
 
-/// _voxels.vtu, _dual.pvd, _primary.pvd, _cuts.vtu, _nodes.vtu, _edges.vtu
-/// and _primary_skins.pvd. Works whether or not primary regions exist.
+/// _voxels.vtu, _dual.pvd, _primary.pvd, _before_flooding.vtu, _cuts.vtu,
+/// _nodes.vtu, _edges.vtu and _primary_skins.pvd. Works whether or not primary regions exist.
 std::vector<std::string> exportAll(VoxelMeshCutter& cutter, const std::string& prefix);
 
 /// _parametric.pvd: each region's hexahedra at their (u, v, w), moved by the

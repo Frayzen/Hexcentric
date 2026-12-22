@@ -129,12 +129,46 @@ int boxCornerOfCell(const Index3 &cell, const Index3 &node) {
   return corner;
 }
 
+/// Bit a: the region has a child and a parent along axis a, so its cutting
+/// plane orthogonal to a is used.
+unsigned splitAxes(const DualInfo &info) {
+  unsigned axes = 0;
+  for (int axis = 0; axis < 3; ++axis)
+    if (!info.parents[axis].empty() && !info.children[axis].empty())
+      axes |= 1u << axis;
+  return axes;
+}
+
+/// The region's octants extended across the planes it does not use: along an
+/// axis missing a child or a parent, all its boxes are on the same side, so
+/// an unclaimed corner goes to the box of the claimed corner that only
+/// differs from it along such axes (one at most).
+CornerClaims extendClaims(const CornerClaims &claims, unsigned splitAxes) {
+  CornerClaims extended = claims;
+  for (int corner = 0; corner < 8; ++corner) {
+    if (claims[corner] != noBox)
+      continue;
+    for (int claimed = 0; claimed < 8; ++claimed) {
+      if (claims[claimed] == noBox || ((claimed ^ corner) & splitAxes) != 0)
+        continue;
+      if (extended[corner] != noBox)
+        throw std::logic_error("extendClaims: two boxes extend into the same part of a dual region");
+      extended[corner] = claims[claimed];
+    }
+  }
+  return extended;
+}
+
+/// Each voxel to the box claiming its octant of its dual region, the octants
+/// extended across the cutting planes the region does not use (extendClaims).
 void assignClaimedVoxels(const VoxelMesh &mesh, const std::vector<MeshRegion *> &duals,
                          const std::vector<DualInfo> &infos,
                          const std::vector<CornerClaims> &claims, PerVoxel<std::int32_t> &primaryOf) {
-  for (std::size_t d = 0; d < duals.size(); ++d)
+  for (std::size_t d = 0; d < duals.size(); ++d) {
+    const CornerClaims extended = extendClaims(claims[d], splitAxes(infos[d]));
     for (const VoxelId v : duals[d]->voxels())
-      primaryOf[v] = claims[d][boxCornerOfCell(mesh.position(v), infos[d].node)];
+      primaryOf[v] = extended[boxCornerOfCell(mesh.position(v), infos[d].node)];
+  }
 }
 
 /// Breadth first from every claimed voxel at once, so that the primary
@@ -154,21 +188,6 @@ void floodUnclaimedVoxels(const VoxelMesh &mesh, PerVoxel<std::int32_t> &primary
       pending.push(n);
     });
   }
-}
-
-void checkNodesInBoxes(const VoxelMesh &mesh, const std::vector<Box> &boxes,
-                       const std::vector<DualInfo> &infos,
-                       const PerVoxel<std::int32_t> &primaryOf) {
-  for (int b = 0; b < static_cast<int>(boxes.size()); ++b)
-    for (const int dual : boxes[b]) {
-      const Index3 &node = infos[dual].node;
-      bool inBox = false;
-      mesh.forEachVoxelAroundCorner(node, [&](VoxelId v, int) { inBox |= primaryOf[v] == b; });
-      if (!inBox)
-        throw PrimaryRegionError("node " + cornerString(node) + " of dual region " +
-                                 std::to_string(dual) + " is not in primary region " +
-                                 std::to_string(b) + ", which contains it");
-    }
 }
 
 std::vector<PrimaryRegion> makePrimaryRegions(const VoxelMesh &mesh, const std::vector<Box> &boxes,
@@ -426,127 +445,168 @@ Index3 unitStep(int axis) {
   return step;
 }
 
-/// The surface where the primary regions sharing an edge meet, as a soup of
-/// grid edges: those where each of them owns some, but not all, of the 4
-/// cells around the grid edge. A grid edge is given by its lower corner.
-class BoundarySoup {
+/// The surface where the primary regions sharing an edge meet, as grid
+/// edges: those on the skin of each of them (each owns some, but not all, of
+/// the 4 cells around the grid edge). A grid edge is given by its lower corner.
+class SharedSurface {
 public:
-  static constexpr double changeDirectionsBonus = 0.001;
+  static constexpr double sharpReducer = 0.2;
+  static constexpr double boundaryReducer = 0.5;
 
-  BoundarySoup(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
-               const std::vector<int> &sharing)
+  SharedSurface(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
+                const std::vector<int> &sharing)
       : mesh_(mesh), primaryOf_(primaryOf), sharing_(sharing) {}
 
   bool contains(const Index3 &low, int axis) const {
     if (!mesh_.containsCorner(low) || !mesh_.containsCorner(low + unitStep(axis)))
       return false;
-    std::array<int, 4> primaryAround;
-    const auto cells = VoxelMesh::cellsAroundEdge(low, axisFromIndex(axis));
-    for (int n = 0; n < 4; ++n) {
-      const VoxelId v = mesh_.voxelAt(cells[n]);
-      primaryAround[n] = v == EMPTY_VOXEL ? noBox : primaryOf_[v];
-    }
+    const auto around = primariesAround(low, axis);
     for (const int primary : sharing_) {
-      const auto owned = std::count(primaryAround.begin(), primaryAround.end(), primary);
+      const auto owned = std::count(around.begin(), around.end(), primary);
       if (owned == 0 || owned == 4)
         return false;
     }
     return true;
   }
 
-  /// changeDirections: whether the grid edge touches soup edges along both
-  /// other axes.
-  bool changesDirections(const Index3 &low, int axis) const {
-    unsigned touchedAxes = 0;
-    for (const Index3 &end : {low, Index3(low + unitStep(axis))})
-      for (int other = 0; other < 3; ++other)
-        if (other != axis)
-          for (const Index3 &otherEnd : {Index3(end - unitStep(other)), Index3(end + unitStep(other))})
-            if (contains(end.min(otherEnd), other))
-              touchedAxes |= 1u << other;
-    return touchedAxes == (7u & ~(1u << axis));
+  /// Whether, in the skin of at least one primary region sharing the edge,
+  /// the quads at the grid edge have distinct normals: the region does not
+  /// own exactly 2 side by side cells of the 4 around it (in
+  /// cellsAroundEdge's order, cells 0 and 3 are diagonal, as are 1 and 2).
+  bool isSharp(const Index3 &low, int axis) const {
+    const auto around = primariesAround(low, axis);
+    for (const int primary : sharing_) {
+      std::array<bool, 4> owned{};
+      for (int n = 0; n < 4; ++n)
+        owned[n] = around[n] == primary;
+      const int count = static_cast<int>(std::count(owned.begin(), owned.end(), true));
+      const bool flat = count == 2 && owned[0] != owned[3];
+      if (!flat)
+        return true;
+    }
+    return false;
   }
 
-  /// d = 1 - changeDirections * 0.001, or -1 off the soup.
-  double cost(Index from, Index to) const {
-    const Index3 a = mesh_.cornerFromIndex(from), b = mesh_.cornerFromIndex(to);
+  /// Whether the grid edge is on the boundary of the voxel mesh: one of the
+  /// 4 cells around it is empty or outside the grid.
+  bool isOnMeshBoundary(const Index3 &low, int axis) const {
+    const auto around = primariesAround(low, axis);
+    return std::count(around.begin(), around.end(), noBox) > 0;
+  }
+
+  /// 1 minus the reducers of the grid edge (0.2 if sharp, 0.5 on the mesh's
+  /// boundary), -1 off the surface.
+  double cost(const Index3 &a, const Index3 &b) const {
     int axis = 0;
     while (a[axis] == b[axis])
       ++axis;
     const Index3 low = a.min(b);
     if (!contains(low, axis))
       return -1.0;
-    return 1.0 - (changesDirections(low, axis) ? changeDirectionsBonus : 0.0);
+    return 1.0 - (isSharp(low, axis) ? sharpReducer : 0.0) -
+           (isOnMeshBoundary(low, axis) ? boundaryReducer : 0.0);
   }
 
 private:
+  std::array<int, 4> primariesAround(const Index3 &low, int axis) const {
+    std::array<int, 4> around;
+    const auto cells = VoxelMesh::cellsAroundEdge(low, axisFromIndex(axis));
+    for (int n = 0; n < 4; ++n) {
+      const VoxelId v = mesh_.voxelAt(cells[n]);
+      around[n] = v == EMPTY_VOXEL ? noBox : primaryOf_[v];
+    }
+    return around;
+  }
+
   const VoxelMesh &mesh_;
   const PerVoxel<std::int32_t> &primaryOf_;
   const std::vector<int> &sharing_;
 };
 
-/// Grid corners of the nodes and of the paths of every edge but `skipped`.
-std::unordered_set<Index> cornersInUse(const VoxelMesh &mesh, const std::vector<DualInfo> &infos,
-                                       const std::vector<PrimaryEdge> &edges,
-                                       std::size_t skipped) {
-  std::unordered_set<Index> used;
-  for (const DualInfo &info : infos)
-    used.insert(mesh.cornerIndex(info.node));
-  for (std::size_t e = 0; e < edges.size(); ++e)
-    if (e != skipped)
-      used.insert(edges[e].path.begin(), edges[e].path.end());
-  return used;
+/// A signed direction among +X, -X, ..., as bit 2 * axis + (dir > 0).
+using Directions = unsigned;
+
+Directions directionBit(int axis, bool plus) { return 1u << (2 * axis + static_cast<int>(plus)); }
+
+/// The direction of the unit grid step from `a` to its neighbour `b`.
+Directions stepDirection(const Index3 &a, const Index3 &b) {
+  int axis = 0;
+  while (a[axis] == b[axis])
+    ++axis;
+  return directionBit(axis, b[axis] > a[axis]);
 }
 
-/// Whether a path goes through a node or a grid corner of another path.
-bool pathsCross(const VoxelMesh &mesh, const std::vector<DualInfo> &infos,
-                const std::vector<PrimaryEdge> &edges) {
-  for (std::size_t e = 0; e < edges.size(); ++e) {
-    const std::unordered_set<Index> used = cornersInUse(mesh, infos, edges, e);
-    const auto &path = edges[e].path;
-    for (std::size_t i = 1; i + 1 < path.size(); ++i)
-      if (used.count(path[i]))
-        return true;
+/// Per dual region: the parametric directions its edges leave its node in
+/// (+axis at the low node, -axis at the high node).
+std::vector<Directions> nodeDirections(const std::vector<PrimaryEdge> &edges,
+                                       const DualIndexMap &index, std::size_t dualCount) {
+  std::vector<Directions> directions(dualCount, 0);
+  for (const PrimaryEdge &edge : edges) {
+    const int axis = axisIndex(edge.axis);
+    directions[index.at(edge.duals[0])] |= directionBit(axis, true);
+    directions[index.at(edge.duals[1])] |= directionBit(axis, false);
   }
-  return false;
+  return directions;
 }
 
-/// Shortest path along the boundary soup of the edge, crossing the corners
-/// in `used` only when there is no other way.
+/// Shortest path on the shared surface of the edge from the low node to the
+/// high one, through no grid corner of `taken` but its own two nodes. It
+/// leaves the low node and enters the high one by no direction reserved for
+/// another edge of the node (`reserved`: its edges' directions there).
 void traceEdgePath(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
                    const std::vector<DualInfo> &infos, const DualIndexMap &index,
-                   const std::unordered_set<Index> &used, PrimaryEdge &edge) {
-  constexpr double crossingCost = 1e6;
+                   const std::unordered_set<Index> &taken,
+                   const std::vector<Directions> &reserved, PrimaryEdge &edge) {
   const int lowDual = index.at(edge.duals[0]), highDual = index.at(edge.duals[1]);
-  const Index from = mesh.cornerIndex(infos[lowDual].node);
-  const Index to = mesh.cornerIndex(infos[highDual].node);
+  const Index3 &fromCorner = infos[lowDual].node, &toCorner = infos[highDual].node;
+  const Index from = mesh.cornerIndex(fromCorner), to = mesh.cornerIndex(toCorner);
   const std::string what = "edge between the nodes of dual regions " + std::to_string(lowDual) +
                            " and " + std::to_string(highDual);
   if (from == to)
     throw PrimaryRegionError(what + ": both nodes are the same grid corner");
 
-  const BoundarySoup soup(mesh, primaryOf, edge.primaries);
+  const int axis = axisIndex(edge.axis);
+  const Directions forbiddenFrom = reserved[lowDual] & ~directionBit(axis, true);
+  const Directions forbiddenTo = reserved[highDual] & ~directionBit(axis, false);
+  const SharedSurface surface(mesh, primaryOf, edge.primaries);
   edge.path = shortestPath(VoxelCornerGraph{mesh}, from, to, [&](Index i, Index j) {
-    const double cost = soup.cost(i, j);
-    const bool crossing = j != to && used.count(j) > 0;
-    return cost < 0.0 || !crossing ? cost : cost + crossingCost;
+    const Index3 a = mesh.cornerFromIndex(i), b = mesh.cornerFromIndex(j);
+    if (i == from && (stepDirection(a, b) & forbiddenFrom))
+      return -1.0;
+    if (j == to && (stepDirection(b, a) & forbiddenTo))
+      return -1.0;
+    if (j != to && taken.count(j))
+      return -1.0;
+    return surface.cost(a, b);
   });
   if (edge.path.empty())
-    throw PrimaryRegionError(what + ": no path along the boundary between their " +
-                             std::to_string(edge.primaries.size()) + " primary region(s)");
+    throw PrimaryRegionError(what + ": no path on the surface shared by their " +
+                             std::to_string(edge.primaries.size()) +
+                             " primary region(s) avoiding the other paths and the directions "
+                             "reserved at the nodes");
 }
 
-/// Traces the edges one after the other; while paths cross, traces each
-/// again avoiding all the others.
+/// The edges from the shortest to the longest (Euclidean distance between
+/// their nodes; ties: first in `edges`), each avoiding the grid corners of
+/// the paths traced before it.
 void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
                     const std::vector<DualInfo> &infos, const DualIndexMap &index,
                     std::vector<PrimaryEdge> &edges) {
-  constexpr int maxPasses = 3;
-  for (int pass = 0; pass < maxPasses; ++pass) {
-    for (std::size_t e = 0; e < edges.size(); ++e)
-      traceEdgePath(mesh, primaryOf, infos, index, cornersInUse(mesh, infos, edges, e), edges[e]);
-    if (!pathsCross(mesh, infos, edges))
-      return;
+  auto length = [&](const PrimaryEdge &edge) {
+    const Index3 d = infos[index.at(edge.duals[1])].node - infos[index.at(edge.duals[0])].node;
+    return d.cast<double>().matrix().norm();
+  };
+  std::vector<std::size_t> order(edges.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+    return length(edges[a]) < length(edges[b]);
+  });
+
+  const std::vector<Directions> reserved = nodeDirections(edges, index, infos.size());
+  std::unordered_set<Index> taken;
+  for (const std::size_t e : order) {
+    traceEdgePath(mesh, primaryOf, infos, index, taken, reserved, edges[e]);
+    taken.insert(edges[e].path.begin(), edges[e].path.end());
   }
 }
 
@@ -607,9 +667,10 @@ int patchSide(const std::array<bool, 12> &bordering) {
 }
 
 /// Splits the skin of `primary` into patches along its edge paths, and gives
-/// each patch a box side.
-void labelSkinSides(const VoxelMesh &mesh, const std::vector<PrimaryEdge> &edges,
-                    PrimaryRegion &primary) {
+/// each patch a box side. A patch whose side cannot be found is left
+/// Unlabelled; returns why (empty if every patch got a side).
+std::string labelSkinSides(const VoxelMesh &mesh, const std::vector<PrimaryEdge> &edges,
+                           PrimaryRegion &primary) {
   using QuadId = QuadMesh::CellId;
   using PointId = QuadMesh::PointId;
 
@@ -631,7 +692,8 @@ void labelSkinSides(const VoxelMesh &mesh, const std::vector<PrimaryEdge> &edges
         });
       });
 
-  primary.skinFaces.assign(skin.cellCount(), VoxelMeshCutter::XMinus);
+  primary.skinFaces.assign(skin.cellCount(), VoxelMeshCutter::Unlabelled);
+  std::string error;
   std::vector<char> labelled(skin.cellCount(), 0);
   for (QuadId start = 0; start < static_cast<QuadId>(skin.cellCount()); ++start) {
     if (labelled[start])
@@ -648,12 +710,19 @@ void labelSkinSides(const VoxelMesh &mesh, const std::vector<PrimaryEdge> &edges
       }
     }
 
-    const auto side = static_cast<VoxelMeshCutter::Face>(patchSide(bordering));
+    VoxelMeshCutter::Face side = VoxelMeshCutter::Unlabelled;
+    try {
+      side = static_cast<VoxelMeshCutter::Face>(patchSide(bordering));
+    } catch (const std::logic_error &e) {
+      if (error.empty())
+        error = e.what();
+    }
     for (const QuadId q : patch) {
       primary.skinFaces[q] = side;
       labelled[q] = 1;
     }
   }
+  return error;
 }
 
 // --- Dual info -------------------------------------------------------------------
@@ -731,36 +800,14 @@ int similarity(Labels vertex, Labels corner) {
   return labelCount(vertex & corner) - labelCount(vertex & ~corner);
 }
 
-/// Whether the region has a cell in every filled octant around grid corner
-/// `corner`, so that each of its boxes gets some of it when it is split
-/// through `corner`.
-bool touchesFilledOctants(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
-                          const MeshRegion &dual, const Index3 &corner, unsigned octants) {
-  unsigned touched = 0;
-  mesh.forEachVoxelAroundCorner(corner, [&](VoxelId v, int cornerOfCell) {
-    if (dualOf[v] == &dual)
-      touched |= 1u << (7 ^ cornerOfCell);
-  });
-  return (touched & octants) == octants;
-}
-
 /// C(R): the corners of the region's voxels with the highest similarity to
-/// its polycube corner, among those touching the region in every filled
-/// octant if any does.
-std::vector<Index3> nodeCandidates(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
-                                   const MeshRegion &dual, unsigned octants) {
+/// its polycube corner.
+std::vector<Index3> nodeCandidates(const VoxelMesh &mesh, const MeshRegion &dual,
+                                   unsigned octants) {
   const Labels cornerLabels = polycubeCornerLabels(octants);
-  std::map<Index, Labels> labels = vertexLabels(mesh, dual);
-  std::map<Index, Labels> touching;
-  for (const auto &[corner, vertex] : labels)
-    if (touchesFilledOctants(mesh, dualOf, dual, mesh.cornerFromIndex(corner), octants))
-      touching.emplace(corner, vertex);
-  if (!touching.empty())
-    labels = std::move(touching);
-
   std::vector<Index3> candidates;
   int best = std::numeric_limits<int>::min();
-  for (const auto &[corner, vertex] : labels) {
+  for (const auto &[corner, vertex] : vertexLabels(mesh, dual)) {
     const int score = similarity(vertex, cornerLabels);
     if (score < best)
       continue;
@@ -876,7 +923,7 @@ void placeNodes(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
   const std::vector<unsigned> octants = filledOctants(boxes, duals.size());
   std::vector<std::vector<Index3>> candidates;
   for (std::size_t d = 0; d < duals.size(); ++d)
-    candidates.push_back(nodeCandidates(mesh, dualOf, *duals[d], octants[d]));
+    candidates.push_back(nodeCandidates(mesh, *duals[d], octants[d]));
 
   for (int axis = 0; axis < 3; ++axis)
     for (const std::vector<DualIndex> &zone : zones(boxes, duals.size(), axis)) {
@@ -971,24 +1018,37 @@ void VoxelMeshCutter::computePrimaryRegions() {
   const std::vector<CornerClaims> claims = claimCorners(boxes, duals.size());
 
   PrimaryStructure result = noPrimaryRegions();
-  assignClaimedVoxels(mesh_, duals, infos, claims, result.primaryOf);
-  result.unclaimedVoxels =
-      static_cast<std::size_t>(std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));
-  floodUnclaimedVoxels(mesh_, result.primaryOf);
-  smoothInterfaces(mesh_, boxes, infos, result.primaryOf);
-  std::vector<std::vector<VoxelId>> boxVoxels = voxelsOfBoxes(mesh_, boxes.size(), result.primaryOf);
-  checkNodesInBoxes(mesh_, boxes, infos, result.primaryOf);
-
-  result.regions = makePrimaryRegions(mesh_, boxes, duals, boxVoxels);
-  result.edges = makeEdges(boxes, duals, result.regions);
-  traceEdgePaths(mesh_, result.primaryOf, infos, index, result.edges);
-  for (PrimaryRegion &primary : result.regions)
-    labelSkinSides(mesh_, result.edges, primary);
   for (std::size_t d = 0; d < duals.size(); ++d)
     result.nodes.emplace(duals[d], infos[d].node);
+  // What is built is kept even on failure, so that the failed state can be
+  // exported (skin patches with no side are Unlabelled).
+  std::string skinError;
+  try {
+    assignClaimedVoxels(mesh_, duals, infos, claims, result.primaryOf);
+    result.claimedPrimaryOf = result.primaryOf;
+    result.unclaimedVoxels = static_cast<std::size_t>(
+        std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));
+    floodUnclaimedVoxels(mesh_, result.primaryOf);
+    smoothInterfaces(mesh_, boxes, infos, result.primaryOf);
+    std::vector<std::vector<VoxelId>> boxVoxels =
+        voxelsOfBoxes(mesh_, boxes.size(), result.primaryOf);
 
+    result.regions = makePrimaryRegions(mesh_, boxes, duals, boxVoxels);
+    result.edges = makeEdges(boxes, duals, result.regions);
+    traceEdgePaths(mesh_, result.primaryOf, infos, index, result.edges);
+    for (PrimaryRegion &primary : result.regions) {
+      const std::string error = labelSkinSides(mesh_, result.edges, primary);
+      if (skinError.empty())
+        skinError = error;
+    }
+  } catch (...) {
+    primary_ = std::move(result);
+    throw;
+  }
   primary_ = std::move(result);
   primaryRegionError_.clear();
+  if (!skinError.empty())
+    throw std::logic_error(skinError);
 }
 
 std::vector<VoxelMeshCutter::DualInfo> VoxelMeshCutter::dualInfos() {
@@ -1017,6 +1077,13 @@ VoxelField<std::int32_t> VoxelMeshCutter::primaryRegionField() const {
   VoxelField<std::int32_t> field(mesh_, -1);
   for (VoxelId v = 0; v < mesh_.voxelCount(); ++v)
     field(mesh_.position(v)) = primary_.primaryOf[v];
+  return field;
+}
+
+VoxelField<std::int32_t> VoxelMeshCutter::claimedPrimaryRegionField() const {
+  VoxelField<std::int32_t> field(mesh_, -1);
+  for (VoxelId v = 0; v < mesh_.voxelCount(); ++v)
+    field(mesh_.position(v)) = primary_.claimedPrimaryOf[v];
   return field;
 }
 

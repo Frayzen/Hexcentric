@@ -26,8 +26,8 @@ struct CutHeuristic {
   PerVoxel<double> normalizedDistortion;
   /// Cubifier::parametricVolumes(): V_hex.
   PerVoxel<double> parametricVolume;
-  /// The heuristic: V_hex * (normalizedDistortion + scaledJacobian) / 2, so
-  /// V_hex on the boundary.
+  /// The heuristic: V_hex * (normalizedDistortion + scaledJacobian) / 2, but
+  /// 1 on the boundary of the primary region.
   PerVoxel<double> cutHeuristic;
 };
 

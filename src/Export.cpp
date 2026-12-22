@@ -186,6 +186,17 @@ std::string writeRegions(const std::vector<const MeshRegion*>& regions, const Cu
     return path;
 }
 
+/// Every voxel with its primary region before the flood (-1: unclaimed) and
+/// its dual region.
+std::string writeBeforeFlooding(const VoxelMeshCutter& cutter, const CutterVoxelFields& fields,
+                                const std::string& prefix)
+{
+    VoxelExporter exporter(cutter.mesh());
+    exporter.addField("primary", cutter.claimedPrimaryRegionField()).addField("dual", fields.dual);
+    exporter.write(prefix + "_before_flooding.vtu");
+    return prefix + "_before_flooding.vtu";
+}
+
 std::string writeCuts(const VoxelMeshCutter& cutter, const std::string& prefix)
 {
     const QuadMesh& cuts = cutter.cuts();
@@ -352,6 +363,7 @@ std::vector<std::string> exportAll(VoxelMeshCutter& cutter, const std::string& p
     return {writeVoxels(cutter.mesh(), fields, prefix),
             writeRegions({table.duals.begin(), table.duals.end()}, fields, prefix + "_dual.pvd"),
             writeRegions(primaryRegions, fields, prefix + "_primary.pvd"),
+            writeBeforeFlooding(cutter, fields, prefix),
             writeCuts(cutter, prefix),
             writeNodes(cutter, table, prefix),
             writeEdges(cutter, table, prefix),

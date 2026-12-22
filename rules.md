@@ -2,9 +2,9 @@ For the first cut,
 we want to find the largest box that can be found in the mesh and cut at the barycenter in every direction. 
 
 For the heuristic we will stick to something simple:
-- We compute the scaledJacobian and set it to 1 for any voxel that is on the boundaries. Here you can export the value of the scaledJacobian with the boundary set to 1 as scaledJacobian. This value is our heuristic. the scaledJacobian is defined as min_{nodes + center} (det(J)/sum_colJ |col|)
-- We compute the normalizedDistorsion and set it to 1 for any voxel that is on the boundaries. Here you can export the value of the scaledJacobian with the boundary set to 1 as normalizedDistorsion. The normalizedDistorsion is defined as min_{gauss_points} (det(J) * 8 / V_hex) where V_hex is in the parametric space.
-- We compute the heuristic value which is V_hex * (normalizedDistorsion + scaledJacobian) / 2. You can export this value as cutHeuristic
+- We compute the scaledJacobian. Here you can export the value of the scaledJacobian with the boundary set to 1 as scaledJacobian. This value is our heuristic. the scaledJacobian is defined as min_{nodes + center} (det(J)/sum_colJ |col|)
+- We compute the normalizedDistorsion. Here you can export the value of the scaledJacobian with the boundary set to 1 as normalizedDistorsion. The normalizedDistorsion is defined as min_{gauss_points} (det(J) * 8 / V_hex) where V_hex is in the parametric space.
+- We compute the heuristic value which is V_hex * (normalizedDistorsion + scaledJacobian) / 2 and set it to 1 for any voxel that is on the boundaries. You can export this value as cutHeuristic
 - Then we chose the minimum heuristic overall
 - For this value we expand it as long as it hasnt reached a second dual region by chosing the lowest neighbouring voxel everytime.
 - Let A be the barycenter of the cluster projected onto the cutting plan of the two dual regions
@@ -15,4 +15,5 @@ For the heuristic we will stick to something simple:
 
 Allowed cut (from a voxel "seed")
 - a cut is allowed if the seed can "see" at least one cut of each other axis. a cut can see another cut if a sequence of voxel can link the cutting surface to the seed in a straight way (following only one axis).
+- a cut is allowed if it is at distance > 1 from every other cut sharing the same normal 
 - in order to check for visibility, after the cut is confirmed, we reuse the 2d flooding and travel all the way back and forth from each of the voxels of the cut and set a visibility flag for this surface axis to 1. then, an X cut is allowed if the flag Y and Z are set (similarly for the other cuts). 

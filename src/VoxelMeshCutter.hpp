@@ -50,8 +50,10 @@ public:
   using Index3 = VoxelMesh::Index3;
   using RegionSet = std::set<MeshRegion *>;
 
-  /// Side of a primary region (a box): sideIndex(axis, dir).
+  /// Side of a primary region (a box): sideIndex(axis, dir). Unlabelled: a
+  /// skin patch whose side could not be found (only in a failed state).
   enum Face : std::int8_t {
+    Unlabelled = -1,
     XMinus = 0,
     XPlus = 1,
     YMinus = 2,
@@ -155,8 +157,10 @@ public:
   std::size_t unclaimedVoxelCount() const { return primary_.unclaimedVoxels; }
 
   /// Whether a cut normal to `axis` through voxel `id` is allowed: the voxel
-  /// is still linked to a +axis neighbour and visible along both other
-  /// axes. Throws std::invalid_argument for an invalid voxel or axis.
+  /// is still linked to a +axis neighbour, visible along both other axes, and
+  /// the cut's plane is more than 1 voxel away from the plane of every other
+  /// cut normal to `axis`. Throws std::invalid_argument for an invalid voxel
+  /// or axis.
   bool canCut(VoxelId id, Axis axis) const;
 
   /// A cut normal to an axis makes its surface voxels visible along it, with
@@ -180,6 +184,8 @@ public:
   /// grouped by cut index.
   const QuadMesh &cuts() const { return dual_.cuts; }
   int cutCount() const { return static_cast<int>(dual_.cutAxes.size()); }
+  /// Grid plane of a cut along its axis: the seed's coordinate + 1.
+  VoxelMesh::Index cutPlane(int cut) const { return dual_.cutPlanes[static_cast<std::size_t>(cut)]; }
   Axis cutAxis(int cut) const { return dual_.cutAxes[static_cast<std::size_t>(cut)]; }
 
   /// Whether voxel `id` is linked to its neighbour one step along `axis` in
@@ -212,6 +218,9 @@ public:
 
   /// Per grid cell: index of its primary region, or -1.
   VoxelField<std::int32_t> primaryRegionField() const;
+  /// Per grid cell: index of the primary region claiming it by the node split
+  /// of its dual region, before the flood (and the smoothing), or -1.
+  VoxelField<std::int32_t> claimedPrimaryRegionField() const;
 
   /// Integer coordinates of each primary region in their adjacency graph:
   /// B is one step along +a from A when B's -a side is A's +a side.
@@ -226,12 +235,14 @@ private:
     std::unordered_map<const MeshRegion *, RegionSet> neighbours;
     GridQuadMesh cuts;
     std::vector<Axis> cutAxes;
+    std::vector<VoxelMesh::Index> cutPlanes;
   };
 
   struct PrimaryStructure {
     std::vector<PrimaryRegion> regions;
     std::vector<PrimaryEdge> edges;
     PerVoxel<std::int32_t> primaryOf;
+    PerVoxel<std::int32_t> claimedPrimaryOf;
     std::unordered_map<const MeshRegion *, Index3> nodes;
     std::size_t unclaimedVoxels = 0;
   };

@@ -28,7 +28,7 @@
   ([`scaledJacobian`], [1], [Minimum over the 8 corners and the center of det(J) / (|J₀| |J₁| |J₂|), with J = d(u, v, w) / d(ξ, η, ζ), in \[−1, 1\] (`1` for a box, `<= 0` when degenerate); but `1` on the boundary: where a face neighbour is empty, outside the grid or in another primary region.]),
   ([`normalizedDistortion`], [1], [$min_"gauss" det(J) dot V_"ref" \/ V_"elem"$, with the same J at the 8 Gauss points, $V_"ref" = 8$ the volume of the reference hexahedron $[-1, 1]^3$ and $V_"elem"$ the hexahedron's volume in parametric space (the integral of $det(J)$): `1` for a parallelepiped, lower where the map is uneven; but `1` on the boundary.]),
   ([`parametricVolume`], [1], [$V_"hex"$: the hexahedron's volume in parametric space (the integral of $det(J)$); they sum to 1 over a primary region.]),
-  ([`cutHeuristic`], [1], [The heuristic: $V_"hex" dot$ (`normalizedDistortion` + `scaledJacobian`) / 2, so $V_"hex"$ on the boundary (@next-cut).]),
+  ([`cutHeuristic`], [1], [The heuristic: $V_"hex" dot$ (`normalizedDistortion` + `scaledJacobian`) / 2, but 1 on the boundary (@next-cut).]),
 )
 
 #align(center, text(18pt, weight: "bold")[Hexcentric: outputs reference])
@@ -45,18 +45,20 @@ hexcentric <tet-mesh.vtk|.vtu> [cuts=0] [minVoxelsPerAxis=32] [outputPrefix=out]
 
 - `cuts`: number of automatic cuts after the first one.
 - `minVoxelsPerAxis`: voxels along the mesh's shortest axis. Voxels are cubes.
+- Physical-space outputs are in voxel units: the grid starts at the origin
+  and voxels have size 1, so voxel $(i, j, k)$ spans $[i, i+1] times [j, j+1]
+  times [k, k+1]$ and grid corners (nodes, edge paths, cuts, skins) are at
+  integer coordinates. Voxel centers (the points of `_next_cut.vtu`) are at
+  $+0.5$. The input mesh is not exported.
 - `outputPrefix`: every file is written as `<prefix>_*.vtu` or `<prefix>_*.pvd`.
   A `.pvd` collection keeps its parts in `<prefix>_<name>/<prefix>_<name>_<i>.vtu`.
-- If a cut leaves no valid primary regions (the run stops with an error in
-  capitals), the files of the last valid state are still written, and the
-  dual structure with the failing cut(s) applied anyway is written in a
+- If a run fails (a cut leaves no valid primary regions, or any other
+  error), the files of the last valid state are still written, the failing
+  cut(s) are printed, and the state with them applied anyway is written in a
   `fail/` directory next to the outputs, as `fail/<name>_*` for a prefix
-  `<dir>/<name>` (voxels, dual and primary regions, cuts, nodes, edges,
-  skins; no parametric files).
-- Any other error stops the run and writes the state as it is (the last
-  valid one: a cut being tried is always undone) in `fail/`, as far as it can
-  be written: every file of the normal outputs whose export does not fail
-  itself. The cut being tried is printed.
+  `<dir>/<name>`: voxels, dual regions, cuts, and whatever of the primary
+  regions, nodes, edges and skins was built before the failure. A skin patch
+  whose side could not be found has `side` = -1. No parametric files there.
 
 The first cut goes along X, Y and Z through the center of the largest filled
 box. Each automatic cut then starts from the cluster of lowest scaled
@@ -158,6 +160,15 @@ box edges along the two other axes). The node is the candidate closest to it,
 on the open surface if one is (see `algorithm.typ`, "Dual region
 information").
 
+= Before the flood: `_before_flooding.vtu`
+
+Every voxel, with `primary`: the primary region claiming it by the node split
+of its dual region (each eighth of a dual region around its node goes to the
+box having the region at that corner, extended across the planes of the axes
+where the region has no child or no parent), before the flood and the
+smoothing;
+-1 for an unclaimed voxel. And `dual`, its dual region.
+
 = Cuts: `_cuts.vtu`
 
 One quad per cut face.
@@ -201,7 +212,7 @@ One part per primary region: the quads of its skin.
 
 #fields(
   ([`kind`], [1], [What lies beyond the face, see below.]),
-  ([`side`], [1], [Box side the quad belongs to (@sides).]),
+  ([`side`], [1], [Box side the quad belongs to (@sides); -1 for a patch whose side could not be found (failed state only).]),
   ([`region`], [1], [Primary region index.]),
 )
 
