@@ -135,6 +135,14 @@ void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heur
 /// The average scaled Jacobian (CutPlanner's averageScaledJacobian) the
 /// primary regions would have after `cut`; the cutter is left unchanged.
 /// Throws like VoxelMeshCutter::cutValid if the cut does not work.
+void printImpliedCuts(const VoxelMesh &mesh,
+                      const std::vector<VoxelMeshCutter::ImpliedCut> &implied) {
+  for (const VoxelMeshCutter::ImpliedCut &cut : implied)
+    std::cout << "    another cut is implied: " << axisName(cut.cut.axis) << " after voxel "
+              << formatCell(mesh.position(cut.cut.seed)) << " (dual region " << cut.dualRegion
+              << " has neither a parent nor a child along " << axisName(cut.cut.axis) << ")\n";
+}
+
 double averageScaledJacobianAfter(VoxelMeshCutter &cutter, const VoxelMeshCutter::PlannedCut &cut) {
   double average = 0.0;
   cutter.tryCuts({cut}, [&] {
@@ -185,13 +193,19 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
       }
     } catch (const CutError &e) {
       std::cout << "REJECTED, " << e.what() << "\n";
+    } catch (...) {
+      std::cout << "\n";
+      printImpliedCuts(cutter.mesh(), cutter.impliedCuts());
+      throw;
     }
+    printImpliedCuts(cutter.mesh(), cutter.impliedCuts());
   }
   if (best) {
     std::cout << "  keeping the cut along " << axisName(best->axis) << " after voxel "
               << formatCell(cutter.mesh().position(best->seed)) << "\n";
     attempt = {*best};
     cutter.cutValid(best->seed, best->axis);
+    printImpliedCuts(cutter.mesh(), cutter.impliedCuts());
     return true;
   }
   std::cout << "  no axis worked, stopping\n";
@@ -250,9 +264,17 @@ void writeFailureOutputs(VoxelMeshCutter &cutter, const std::vector<Cubifier> &c
   });
   if (!failed.empty())
     printAttempt(cutter.mesh(), failed);
+  const bool afterTheFirstCuts = cutter.cutCount() > 0;
   for (const VoxelMeshCutter::PlannedCut &planned : failed) {
     try {
       cutter.cut(planned.seed, planned.axis);
+    } catch (const std::exception &e) {
+      std::cerr << "Failed state: " << e.what() << "\n";
+    }
+  }
+  if (afterTheFirstCuts) {
+    try {
+      printImpliedCuts(cutter.mesh(), cutter.addMissingCuts());
     } catch (const std::exception &e) {
       std::cerr << "Failed state: " << e.what() << "\n";
     }

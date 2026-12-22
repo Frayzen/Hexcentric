@@ -1,9 +1,15 @@
 To find the corners:
-
-- In order to find the node associated with a dual region R, let c be the corresponding corner of the polycube Q. The 8 octants around c are either inside Q (filled by a box having R as a corner) or outside. Let O(c) be this pattern of 8 filled/empty octants. Similarly, for each vertex v of R, let O(v) be the pattern of the 8 voxels around v, filled if the voxel belongs to the mesh (to any dual region) and empty otherwise. We now define the similarity sc(v) of v with respect to c as the number of octants on which O(v) and O(c) agree (from 0 to 8). The candidate set C(R) simply consists of all vertices v in R that achieve the highest similarity score sc(v) over all vertices in R.
-- Given a general axis X, we define the loop regions shared by a region R as the set Z_X = {R_i...R_k} of all the region which are accesible by the 2 other axis child or parent adjacency without using an X adjacency. We first compute the smallest interval I such that there exists a vertex v in C(R_i) with x in I for all i in [1, k]. Let m(Z_X) be the midpoint of the interval I. If several equal-size intervals exists, we will prefer the one having m(Z_X) closest from the middle of the bounding box of the region.
+We first find the corners of the boudnary (a region with at least one missing children or parents) regions:
+- in order to find the node associated with a dual region R, let c be the corresponding corner of the polycube Q. The 8 octants around c are either inside Q (filled by a box having R as a corner) or outside. Let O(c) be this pattern of 8 filled/empty octants. Similarly, for each vertex v of R, let O(v) be the pattern of the 8 voxels around v, filled if the voxel belongs to the mesh (to any dual region) and empty otherwise. We now define the similarity sc(v) of v with respect to c as the number of octants on which O(v) and O(c) agree (from 0 to 8). The candidate set C(R) simply consists of all vertices v in R that achieve the highest similarity score sc(v) over all vertices in R.
+- given a general axis X, we define the loop regions shared by a region R as the set Z_X = {R_i...R_k} of all the boundary region which are accesible by the 2 other axis child or parent adjacency without using an X adjacency. We first compute the smallest interval I such that there exists a vertex v in C(R_i) with x in I for all i in [1, k]. Let m(Z_X) be the midpoint of the interval I. If several equal-size intervals exists, we will prefer the one having m(Z_X) closest from the middle of the bounding box of the region.
 - Now again consider a single loop region R. This loop region must be part of exactly one X-zone Z_x, one Y-zone Z_y, and one Z-zone Z_z. 
 - To choose the vertex v on which to place the corner of R, we simply pick the vertex v ∈ C(R) that is on the boundary surface of the voxel mesh and minimizes the Euclidean distance between p(v) and p* = {m(Z_x), m(Z_y), m(Z_z)}. if none of the voxel are on the surface, the candidate closest  from p* is chosen.
+
+Then we find the corners of the internal (a region with children and parents for every axis) regions
+- those region are treated after the boundary regions.
+- for every region in depth order (the one closer to the surface first), we compute p* by using the zone Z_x,Z_y and Z_z that the internal region belongs to.
+- the candidate closest to p* is chosen
+- internal region's boundary nodes are never considered candidates to be a corner.
 
 To find the primary regions:
 
@@ -17,7 +23,7 @@ To find the primary regions:
 
 To smooth out primary region's interfaces:
 - we consider the 4 interface nodes of region A and of region B and we decompose this quad in 2 triangles among the 2 possibilities by chosing the decomposition that minimizes the overall surface. 
-- an interface voxel is assumed "swappable" if the distance from its barycenter to the triangular surface is higher than 0.5 voxel length.
+- an interface voxel is assumed "swappable" if the distance from its barycenter to the triangular surface is higher than 0.1 voxel length.
 - we swap voxels as long as we have some candidate. after swapping a voxel, we update the queues by adding the potential neighbours of the swapped voxels and we repeat. 
 Some edge cases:
     * [voxel touching a primary node] are never considered candidates.

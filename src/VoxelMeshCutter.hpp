@@ -101,6 +101,13 @@ public:
     Axis axis = Axis::X;
   };
 
+  /// A cut added because dual region `dualRegion` (index in dualRegions()
+  /// before the cut) had neither a parent nor a child along `cut.axis`.
+  struct ImpliedCut {
+    PlannedCut cut;
+    int dualRegion = -1;
+  };
+
   /// What a dual region looks like to computePrimaryRegions().
   struct DualInfo {
     /// Bounding box: its voxels span the cells [lo, hi).
@@ -143,6 +150,13 @@ public:
   /// `inspect` on the result, then undoes them whatever happens: the cutter is
   /// left as it was.
   void tryCuts(const std::vector<PlannedCut> &cuts, const std::function<void()> &inspect);
+  /// Cuts in the middle of every dual region with neither a parent nor a
+  /// child along an axis, until there is none (each region and axis tried
+  /// once). Returns them in order. No undo, no check.
+  std::vector<ImpliedCut> addMissingCuts();
+  /// The cuts addMissingCuts() added in the last cutValid() or tryCuts(),
+  /// kept after an undo.
+  const std::vector<ImpliedCut> &impliedCuts() const { return impliedCuts_; }
 
   /// Why the dual structure is not valid, or empty if it is: valid means the
   /// primary regions are built and there is at least one. Voxels that the
@@ -158,8 +172,8 @@ public:
 
   /// Whether a cut normal to `axis` through voxel `id` is allowed: the voxel
   /// is still linked to a +axis neighbour, visible along both other axes, and
-  /// more than 1 voxel away from every other cut normal to `axis` that it
-  /// overlaps when both are seen along `axis`. Throws std::invalid_argument for an invalid voxel
+  /// no other cut normal to `axis` is on the same plane with a footprint
+  /// overlapping its own. Throws std::invalid_argument for an invalid voxel
   /// or axis.
   bool canCut(VoxelId id, Axis axis) const;
   /// Why canCut() refuses the cut, or empty if it allows it.
@@ -264,13 +278,16 @@ private:
   };
   Snapshot takeSnapshot();
   void restore(Snapshot &snapshot);
-  /// Applies `cuts`, then throws NoPrimaryRegionError if the dual structure
-  /// is not valid (no undo).
+  /// Applies `cuts`, then (unless they are the first cuts) the missing cuts,
+  /// then throws NoPrimaryRegionError if the dual structure is not valid (no
+  /// undo).
   void cutAndCheck(const std::vector<PlannedCut> &cuts);
   void rebuildPrimaryRegions();
 
   std::vector<VoxelId> cutSurface(VoxelId seed, Axis axis) const;
   std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>> footprint(VoxelId seed, Axis axis) const;
+  bool hasNeighbourAcrossCut(const MeshRegion &region, Axis axis, int dir) const;
+  VoxelId middleSeed(const MeshRegion &region, Axis axis) const;
   std::vector<Split> createSplitsFromSurface(const std::vector<VoxelId> &surface, Axis axis) const;
   void floodFillEachSideOfSplits(std::vector<Split> &splits, Axis axis,
                                  const std::string &where) const;
@@ -284,4 +301,5 @@ private:
   DualStructure dual_;
   PrimaryStructure primary_;
   std::string primaryRegionError_;
+  std::vector<ImpliedCut> impliedCuts_;
 };

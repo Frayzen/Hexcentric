@@ -206,17 +206,16 @@ TEST(VoxelMeshCutter, VisibilityFollowsCutSurfaces)
     EXPECT_FALSE(cutter.canCut(mesh.id(0, 0, 0), Axis::Z));
     EXPECT_THROW(cutter.canCut(EMPTY_VOXEL, Axis::X), std::invalid_argument);
 
-    // Visible along X and Y now; Z cuts also need a linked +Z neighbour, and
-    // their plane more than 1 voxel away from the Z cut at z = 2.
+    // Visible along X and Y now; Z cuts also need a linked +Z neighbour.
     cutter.cut(mesh.id(1, 1, 1), Axis::X);
-    EXPECT_FALSE(cutter.canCut(mesh.id(1, 1, 0), Axis::Z)); // plane z = 1: too close
-    EXPECT_FALSE(cutter.canCut(mesh.id(1, 1, 2), Axis::Z)); // plane z = 3: too close
+    EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 0), Axis::Z));  // plane z = 1
+    EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 2), Axis::Z));  // plane z = 3
     EXPECT_FALSE(cutter.canCut(mesh.id(1, 1, 3), Axis::Z)); // top layer: no +Z neighbour
     EXPECT_FALSE(cutter.canCut(mesh.id(1, 1, 1), Axis::Z)); // link already cut
     EXPECT_FALSE(cutter.canCut(mesh.id(3, 0, 0), Axis::X)); // last column along X
 }
 
-TEST(VoxelMeshCutter, CutsWithTheSameNormalAreMoreThanOneVoxelApart)
+TEST(VoxelMeshCutter, CutsWithTheSameNormalOnDistinctPlanesAreAllowed)
 {
     const VoxelMesh mesh = makeBox(4, 4, 6);
     VoxelMeshCutter cutter(mesh);
@@ -224,9 +223,8 @@ TEST(VoxelMeshCutter, CutsWithTheSameNormalAreMoreThanOneVoxelApart)
     cutter.cut(mesh.id(1, 1, 1), Axis::Y);
     cutter.cut(mesh.id(1, 1, 1), Axis::X);
     EXPECT_EQ(cutter.cutPlane(0), 2);
-    EXPECT_FALSE(cutter.canCut(mesh.id(1, 1, 2), Axis::Z)); // plane 3: distance 1
-    EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 3), Axis::Z));  // plane 4: distance 2
-    EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 4), Axis::Z));  // plane 5
+    EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 2), Axis::Z)); // plane 3: distance 1
+    EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 3), Axis::Z)); // plane 4: distance 2
 }
 
 TEST(VoxelMeshCutter, CutsThatDoNotOverlapCanShareAPlane)

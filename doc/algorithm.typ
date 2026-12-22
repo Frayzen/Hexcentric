@@ -143,6 +143,16 @@ existing one.
 `cut` itself does not check validity (it is the building block; tests use it
 to build intermediate states).
 
+== Missing cuts
+
+After the planned cut(s) of `cutValid`/`tryCuts`, except the first cuts (none
+before them), a dual region with neither a child nor a parent along an axis
+(no neighbour across a cut on either side) gets a cut along that axis in the
+middle of its bounding box: through a voxel of the layer just below the
+middle that is still linked along $+a$. This repeats until no region lacks
+one, each region and axis tried once (skipped if there is no such voxel or
+the cut fails). These cuts skip `canCut`.
+
 == When a cut is allowed <allowed>
 
 `canCut(voxel, a)` is true when the voxel has a neighbour one step along $+a$,
@@ -151,12 +161,12 @@ along both other axes: it "sees" a cut of each other axis. A voxel is visible
 along $b$ when a straight line of voxels along $b$ joins it to a cut normal
 to $b$: after each cut, from every voxel of its surface (the 2D flood), the
 voxels in line with it along the cut's axis are marked, both ways, up to the
-mesh's boundary (through other cuts). The cut must also be more than 1 voxel
-away from every other cut normal to $a$ that it overlaps when both are seen
-along $a$: their planes (a cut's seed's coordinate along $a$ plus 1) are
-compared only if their footprints (the cells of the 2D flood whose link along
-$+a$ is still there) share a cell. Cuts that do not overlap may share a plane. The first cut does not use
-it (nothing is visible yet); automatic cuts do.
+mesh's boundary (through other cuts). Against every other cut normal to $a$: if both are on the
+same plane (a cut's seed's coordinate along $a$ plus 1), their footprints
+(the cells of the 2D flood whose link along $+a$ is still there, seen along
+$a$) must not share a cell. Cuts on distinct planes, or on the same plane
+without overlapping, are allowed. The first cut does not use
+it (nothing is visible yet), nor do missing cuts; the planned cuts do.
 
 = Primary regions <primary>
 #code("VoxelMeshCutter::computePrimaryRegions, src/PrimaryRegions.cpp")
@@ -184,12 +194,16 @@ Nodes are placed once the boxes are known (below):
 + *Similarity*: $s_c (v)$, the number of octants on which $O(v)$ and $O(c)$
   agree (0 to 8). Unlike face labels, it tells a concave corner from a
   convex one with the same faces (a lone voxel's tip from a valley).
-+ *Candidates* $C(R)$: the vertices with the highest similarity.
++ *Candidates* $C(R)$: the vertices with the highest similarity. An
+  internal region (a child and a parent along every axis) does not admit
+  vertices on its own boundary: all 8 voxels around a candidate are in the
+  region (none left: error).
 + *Zones*: along an axis $a$, the regions joined by box edges along the two
   other axes share their polycube coordinate on $a$: they form a zone $Z_a$
   (a region in no box is a zone of its own). $m(Z_a)$ is the middle of the
-  smallest interval holding, along $a$, a candidate of every region of the
-  zone: the candidates are sorted along $a$, and the right end of the interval
+  smallest interval holding, along $a$, a candidate of every boundary region
+  of the zone (some child or parent missing; internal regions do not count,
+  and a zone of internal regions only takes the middle of its bounding box): the candidates are sorted along $a$, and the right end of the interval
   follows its left end (two pointers) as the left end moves over every
   coordinate in increasing order. Of several smallest intervals, the one
   whose midpoint is closest to the middle of the bounding box of the zone's
@@ -198,7 +212,8 @@ Nodes are placed once the boxes are known (below):
 + *Target* $p^* = (m(Z_x), m(Z_y), m(Z_z))$ from the region's three zones.
 + *Node*: the candidate on the mesh's open surface (one of the 8 cells
   around it empty or outside the grid) closest to $p^*$; if no candidate is
-  on it, the closest candidate.
+  on it, the closest candidate. Internal regions have no candidate on it,
+  so they take the closest candidate.
 
 == Boxes
 
@@ -255,7 +270,7 @@ along an axis $a$):
   with a positive distance, or of $B$ with a negative one, is on the wrong
   side by that much.
 + *Swappable*: an interface voxel (a voxel of $A$ with a face neighbour in
-  $B$, or the other way round) more than 0.5 voxel length on the wrong side.
+  $B$, or the other way round) more than 0.1 voxel length on the wrong side.
   A voxel touching a node (one of its 8 corners) never is, nor one whose swap
   would leave one of the two regions owning exactly two diagonal cells of
   the 4 around one of its 12 grid edges: joined (or split) only along that

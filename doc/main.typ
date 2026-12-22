@@ -135,7 +135,7 @@ index).
   ([`cell`], [3], [Grid cell (i, j, k).]),
   ([`cutFaces`], [1], [Bit mask of the faces whose link has been cut. Bit `2 * axis + (dir > 0)`, see @sides. Example: `2` (bit 1) = the X+ face is cut.]),
   ([`visibility`], [3], [Per axis: `1` if the voxel is visible along it. A cut normal to an axis makes its cut surface, and every voxel in line with it along that axis up to an empty cell, visible.]),
-  ([`canCut`], [3], [Per axis: `1` if a cut normal to it is allowed here: the voxel has a still-linked neighbour one step along +axis, is visible along both other axes, and is more than 1 voxel away from every overlapping cut normal to it.]),
+  ([`canCut`], [3], [Per axis: `1` if a cut normal to it is allowed here: the voxel has a still-linked neighbour one step along +axis, is visible along both other axes, and no other cut normal to it is on the same plane with an overlapping footprint.]),
   ([`boundaryDistance`], [6], [Filled voxels between this voxel and the boundary, per direction, in the order of @sides.]),
   ([`boundaryDepth`], [1], [Depth along the axes (@depth).]),
   ([`boundaryManhattan`], [1], [Manhattan distance to the nearest boundary (@depth).]),

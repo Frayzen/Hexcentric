@@ -5,7 +5,9 @@
 #include <cstdlib>
 #include <cassert>
 #include <cctype>
+#include <limits>
 #include <numeric>
+#include <set>
 #include <utility>
 
 namespace {
@@ -104,15 +106,13 @@ std::string VoxelMeshCutter::cutRefusal(VoxelId id, Axis axis) const {
   const VoxelMesh::Index plane = mesh_.position(id)[axisIndex(axis)] + 1;
   std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>> planned;
   for (int cut = 0; cut < cutCount(); ++cut) {
-    if (cutAxis(cut) != axis || std::abs(plane - cutPlane(cut)) > 1)
+    if (cutAxis(cut) != axis || cutPlane(cut) != plane)
       continue;
     if (planned.empty())
       planned = footprint(id, axis);
     if (overlaps(planned, dual_.cutFootprints[static_cast<std::size_t>(cut)]))
-      return std::string("its plane ") + axisName(axis) + " = " + std::to_string(plane) + " is " +
-             std::to_string(std::abs(plane - cutPlane(cut))) + " voxel(s) from cut " +
-             std::to_string(cut) + " (" + axisName(axis) + " = " + std::to_string(cutPlane(cut)) +
-             ") and they overlap along " + axisName(axis);
+      return std::string("its plane ") + axisName(axis) + " = " + std::to_string(plane) +
+             " is the plane of cut " + std::to_string(cut) + " and their footprints overlap";
   }
   return {};
 }
@@ -334,9 +334,68 @@ void VoxelMeshCutter::restore(Snapshot &snapshot) {
   primaryRegionError_ = std::move(snapshot.primaryError);
 }
 
+bool VoxelMeshCutter::hasNeighbourAcrossCut(const MeshRegion &region, Axis axis, int dir) const {
+  for (const VoxelId v : region.voxels()) {
+    const VoxelId n = mesh_.neighbour(v, axis, dir);
+    if (n != EMPTY_VOXEL && !isLinked(v, axis, dir))
+      return true;
+  }
+  return false;
+}
+
+/// A voxel of the region in the layer just below the middle of its bounding
+/// box along `axis`, still linked to its +axis neighbour; EMPTY_VOXEL if none.
+VoxelId VoxelMeshCutter::middleSeed(const MeshRegion &region, Axis axis) const {
+  const int a = axisIndex(axis);
+  VoxelMesh::Index lo = std::numeric_limits<VoxelMesh::Index>::max(), hi = -1;
+  for (const VoxelId v : region.voxels()) {
+    lo = std::min(lo, mesh_.position(v)[a]);
+    hi = std::max(hi, mesh_.position(v)[a] + 1);
+  }
+  const VoxelMesh::Index layer = lo + (hi - lo) / 2 - 1;
+  for (const VoxelId v : region.voxels())
+    if (mesh_.position(v)[a] == layer && isLinked(v, axis, +1))
+      return v;
+  return EMPTY_VOXEL;
+}
+
+std::vector<VoxelMeshCutter::ImpliedCut> VoxelMeshCutter::addMissingCuts() {
+  std::vector<ImpliedCut> implied;
+  std::set<std::pair<const MeshRegion *, int>> tried;
+  auto cutOneMissing = [&] {
+    const std::vector<MeshRegion *> regions = dualRegions();
+    for (std::size_t r = 0; r < regions.size(); ++r)
+      for (const Axis axis : {Axis::X, Axis::Y, Axis::Z}) {
+        const MeshRegion &region = *regions[r];
+        if (hasNeighbourAcrossCut(region, axis, -1) || hasNeighbourAcrossCut(region, axis, +1))
+          continue;
+        if (!tried.emplace(&region, axisIndex(axis)).second)
+          continue;
+        const VoxelId seed = middleSeed(region, axis);
+        if (seed == EMPTY_VOXEL)
+          continue;
+        try {
+          cut(seed, axis);
+        } catch (const CutError &) {
+          continue;
+        }
+        implied.push_back({{seed, axis}, static_cast<int>(r)});
+        return true;
+      }
+    return false;
+  };
+  while (cutOneMissing()) {
+  }
+  return implied;
+}
+
 void VoxelMeshCutter::cutAndCheck(const std::vector<PlannedCut> &cuts) {
+  const bool afterTheFirstCuts = cutCount() > 0;
+  impliedCuts_.clear();
   for (const PlannedCut &planned : cuts)
     cut(planned.seed, planned.axis);
+  if (afterTheFirstCuts)
+    impliedCuts_ = addMissingCuts();
   const std::string why = dualStructureError();
   if (!why.empty())
     throw NoPrimaryRegionError(toUpper("no primary region can be built after the cut(s): " + why));

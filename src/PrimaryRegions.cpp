@@ -314,7 +314,7 @@ double signedDistance(const Vec3d &p, const std::array<Triangle, 2> &triangles, 
 class InterfaceSmoother {
 public:
   /// Voxels closer to the surface than this (in voxel lengths) stay.
-  static constexpr double minDistance = 0.5;
+  static constexpr double minDistance = 0.1;
 
   InterfaceSmoother(const VoxelMesh &mesh, const Interface &interface,
                     const std::unordered_set<Index> &nodes, PerVoxel<std::int32_t> &primaryOf)
@@ -889,14 +889,25 @@ std::set<Index> regionCorners(const VoxelMesh &mesh, const MeshRegion &dual) {
   return corners;
 }
 
+/// Whether all 8 cells around the grid corner are voxels of `dual`.
+bool insideRegion(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
+                  const MeshRegion &dual, const Index3 &corner) {
+  int inside = 0;
+  mesh.forEachVoxelAroundCorner(corner, [&](VoxelId v, int) { inside += dualOf[v] == &dual; });
+  return inside == 8;
+}
+
 /// C(R): the corners of the region's voxels with the highest similarity to
-/// its polycube corner.
-std::vector<Index3> nodeCandidates(const VoxelMesh &mesh, const MeshRegion &dual,
-                                   unsigned octants) {
+/// its polycube corner. An internal region (a child and a parent along every
+/// axis) does not admit corners on its own boundary.
+std::vector<Index3> nodeCandidates(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
+                                   const MeshRegion &dual, unsigned octants, bool internal) {
   std::vector<Index3> candidates;
   int best = std::numeric_limits<int>::min();
   for (const Index index : regionCorners(mesh, dual)) {
     const Index3 corner = mesh.cornerFromIndex(index);
+    if (internal && !insideRegion(mesh, dualOf, dual, corner))
+      continue;
     const int score = similarity(vertexOctants(mesh, corner), octants);
     if (score < best)
       continue;
@@ -1011,12 +1022,25 @@ void placeNodes(const VoxelMesh &mesh, const PerVoxel<MeshRegion *> &dualOf,
                 std::vector<DualInfo> &infos) {
   const std::vector<unsigned> octants = filledOctants(boxes, duals.size());
   std::vector<std::vector<Index3>> candidates;
-  for (std::size_t d = 0; d < duals.size(); ++d)
-    candidates.push_back(nodeCandidates(mesh, *duals[d], octants[d]));
+  std::vector<bool> internal(duals.size());
+  for (std::size_t d = 0; d < duals.size(); ++d) {
+    internal[d] = splitAxes(infos[d]) == 7u;
+    candidates.push_back(nodeCandidates(mesh, dualOf, *duals[d], octants[d], internal[d]));
+    if (candidates.back().empty())
+      throw PrimaryRegionError("internal dual region " + std::to_string(d) +
+                               " has no grid corner off its own boundary");
+  }
 
+  // m(Z_a) from the zone's boundary regions only (some child or parent
+  // missing); a zone of internal regions only takes its bounding box's middle.
   for (int axis = 0; axis < 3; ++axis)
     for (const std::vector<DualIndex> &zone : zones(boxes, duals.size(), axis)) {
-      const double middle = zoneMiddle(zone, candidates, axis, zoneBoxMiddle(zone, infos, axis));
+      std::vector<DualIndex> boundary;
+      std::copy_if(zone.begin(), zone.end(), std::back_inserter(boundary),
+                   [&](DualIndex d) { return !internal[d]; });
+      const double boxMiddle = zoneBoxMiddle(zone, infos, axis);
+      const double middle =
+          boundary.empty() ? boxMiddle : zoneMiddle(boundary, candidates, axis, boxMiddle);
       for (const DualIndex d : zone)
         infos[d].target[axis] = middle;
     }
