@@ -44,8 +44,6 @@ The steps of the algorithm are in `algorithm.typ`.]
 cmake -B build -G Ninja && cmake --build build --target hexcentric
 ```
 
-- `-DHEXCENTRIC_SMOOTH_INTERFACES=OFF`: skip the smoothing of the interfaces
-  between primary regions (on by default).
 - `-DHEXCENTRIC_BUILD_TESTS=OFF`: do not build the tests (on by default).
 
 = Running
@@ -171,14 +169,24 @@ box edges along the two other axes). The node is the candidate closest to it,
 on the open surface if one is (see `algorithm.typ`, "Dual region
 information").
 
-= Before the flood: `_before_flooding.vtu`
+= Nodes and paths: `_boundary_assigned.vtu`
 
-Every voxel, with `primary`: the primary region claiming it by the node split
-of its dual region (each eighth of a dual region around its node goes to the
-box having the region at that corner, extended across the planes of the axes
-where the region has no child or no parent), before the flood and the
-smoothing;
--1 for an unclaimed voxel. And `dual`, its dual region.
+Every voxel, with `primary`: the primary region given it by the fill around
+the nodes and along the edge paths (see `algorithm.typ`, "Voxels around the
+nodes and along the edges"), -1 for any other voxel. And `dual`, its dual
+region. In a failed state it shows how far the fill got.
+
+= At the interfaces: `_interfaces.vtu`
+
+Every voxel, with `primary`: its primary region after the nodes, the edge
+paths and then the interfaces between boxes (each only filling what the
+previous left), before the flood; -1 for any other voxel. And `dual`, its
+dual region.
+
+= After the flood: `_after_flooding.vtu`
+
+Every voxel, with `primary`: its final primary region, after the flood; -1 for a voxel no primary region reached. And `dual`, its dual
+region.
 
 = Cuts: `_cuts.vtu`
 
@@ -215,6 +223,16 @@ One polyline per primary edge, along grid edges from one node to another.
   ([`dual1`], [1], [Dual region at its end, child of `dual0` along `axis`.]),
   ([`length`], [1], [Grid steps.]),
   ([`primaries`], [1], [Primary regions sharing the edge: 1 on the mesh's surface, up to 4 inside.]),
+  ([`weight`], [1], [Total cost of its path: the sum of its step weights.]),
+)
+
+= Edge steps: `_edge_steps.vtu`
+
+One line per grid step of every edge path.
+
+#fields(
+  ([`edge`], [1], [Edge index.]),
+  ([`weight`], [1], [Cost of the step under the edge's rule (internal: 1; boundary: distance from its middle to the line through the nodes + $|C(E)| - |C(e) inter C(E)| + |C(e) without C(E)|$).]),
 )
 
 = Skins: `_primary_skins.pvd`

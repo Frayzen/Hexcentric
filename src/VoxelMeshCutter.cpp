@@ -83,7 +83,8 @@ VoxelMeshCutter::VoxelMeshCutter(const VoxelMesh &mesh)
 VoxelMeshCutter::PrimaryStructure VoxelMeshCutter::noPrimaryRegions() const {
   PrimaryStructure none;
   none.primaryOf = PerVoxel<std::int32_t>(mesh_, -1);
-  none.claimedPrimaryOf = PerVoxel<std::int32_t>(mesh_, -1);
+  none.nodeAndEdgePrimaryOf = PerVoxel<std::int32_t>(mesh_, -1);
+  none.interfacePrimaryOf = PerVoxel<std::int32_t>(mesh_, -1);
   return none;
 }
 

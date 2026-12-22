@@ -11,7 +11,6 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 option(HEXCENTRIC_BUILD_TESTS "Build the test suite (needs GoogleTest)" ON)
-option(HEXCENTRIC_SMOOTH_INTERFACES "Smooth the interfaces between primary regions" ON)
 
 # Dependencies
 find_package(Eigen3 REQUIRED NO_MODULE)
@@ -43,9 +42,6 @@ add_library(hexcentric_core STATIC
   src/CutPlanner.cpp
 )
 target_include_directories(hexcentric_core PUBLIC src)
-if(NOT HEXCENTRIC_SMOOTH_INTERFACES)
-  target_compile_definitions(hexcentric_core PRIVATE HEXCENTRIC_NO_SMOOTHING)
-endif()
 target_link_libraries(hexcentric_core PUBLIC
   Eigen3::Eigen
   ${VTK_LIBRARIES}

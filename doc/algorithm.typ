@@ -27,7 +27,7 @@ primary region. The meaning of each exported field is in `main.typ`.]
   [1. Voxelize], [Turn the tetrahedral mesh into a grid of cube voxels.], [@load],
   [2. First cut], [Cut along X, Y and Z through the center of the largest filled box: 8 dual regions, 1 primary region.], [@first],
   [3. Cut], [Split dual regions along a plane; update adjacency and visibility.], [@cut],
-  [4. Primary regions], [Group dual regions into boxes; give each dual region a node; join nodes by edge paths; label skin quads by box side.], [@primary],
+  [4. Primary regions], [Group dual regions into boxes; give each dual region a node; join nodes by edge paths through the mesh; give the voxels to the boxes (around the nodes and along the paths, at the interfaces, flooding); label skin quads by box side.], [@primary],
   [5. Parametrize], [Map every primary region onto the unit cube (harmonic map); measure its quality.], [@cubifier],
   [6. Choose next cut], [Grow a cluster from the lowest heuristic (parametric volume times the mean of the normalized distortion and the scaled Jacobian, both 1 on the primary regions' boundaries) until it reaches a second dual region; cut halfway between where the two dual regions meet and the furthest boundary, along whichever of X, Y and Z leaves the highest average scaled Jacobian.], [@next],
   [7. Repeat], [Steps 3 to 6, `cuts` times.], [@loop],
@@ -214,6 +214,10 @@ Nodes are placed once the boxes are known (below):
   around it empty or outside the grid) closest to $p^*$; if no candidate is
   on it, the closest candidate. Internal regions have no candidate on it,
   so they take the closest candidate.
++ *Averaging*: 2 times, $m(Z_a)$ of each zone is replaced by the mean
+  coordinate along $a$ of the nodes of its boundary regions, and each
+  boundary region's node is chosen again from the new $p^*$. The last node
+  is kept. Internal regions keep the node from the first targets.
 
 == Boxes
 
@@ -228,102 +232,105 @@ $R = 0$, $A = 1$, $B = 2$, $A B = 3$, $C = 4$, $A C = 5$, $B C = 6$, $A B C = 7$
 *Claims*: each dual region can be at most once each corner. Two boxes claiming
 the same corner of the same dual region: error.
 
-== Voxels: splitting dual regions
-
-Each dual region is split into 8 pieces by the 3 planes through its node: a
-voxel below the plane on axis $a$ is at the high end of its box along $a$.
-Each voxel thus maps to one corner number; it joins the box claiming that
-corner of its dual region, if any.
-
-*Extension*: along an axis where the region has no child or no parent (no
-dual region on one side), all its boxes are on the same side of the node, so
-the plane orthogonal to that axis is not used: each box's octant extends
-across it through the whole region. With 1 such axis a box takes a quarter
-of the region, with 2 a half (on its side of the remaining plane), with 3
-the whole region. The boxes sharing a region differ only along axes whose
-plane is used, so the extended parts never overlap (`extendClaims` checks
-it).
-
-== Leftovers: flooding
-
-The pieces still claimed by no box (a combination of sides no box has along
-the planes used, or a whole dual region that is a corner of no box) are flooded from the claimed voxels,
-breadth first over face neighbours, from all claimed voxels at once (in voxel
-order), so that every primary region grows evenly. Only voxels no primary
-region can reach (a separate part of the mesh) stay in none.
-
-== Interface smoothing
-#code("src/PrimaryRegions.cpp: smoothInterfaces, InterfaceSmoother")
-
-Can be turned off at build time: `cmake -DHEXCENTRIC_SMOOTH_INTERFACES=OFF`
-(on by default).
-
-Splitting each dual region through its own node makes the boundary between
-two primary regions a staircase when the nodes of their shared side are not
-on one plane. For every pair of boxes sharing a side (box $A$ below box $B$
-along an axis $a$):
-
-+ *Surface*: the 4 nodes of the side form a quad, split into 2 triangles
-  along the diagonal giving the smallest total area.
-+ *Wrong side*: the signed distance from a voxel's center to that surface
-  (distance to the nearest triangle, positive on $B$'s side). A voxel of $A$
-  with a positive distance, or of $B$ with a negative one, is on the wrong
-  side by that much.
-+ *Swappable*: an interface voxel (a voxel of $A$ with a face neighbour in
-  $B$, or the other way round) more than 0.1 voxel length on the wrong side.
-  A voxel touching a node (one of its 8 corners) never is, nor one whose swap
-  would leave one of the two regions owning exactly two diagonal cells of
-  the 4 around one of its 12 grid edges: joined (or split) only along that
-  edge, its skin would meet itself there and its patches would leak into
-  each other.
-+ *Swaps*: swappable voxels are queued, farthest first, and each one taken
-  (skipping entries no longer swappable) joins the other region; its face
-  neighbours are queued again if swappable. It stops when the queue is
-  empty. A voxel moves to its right side, so it never moves back: it ends.
-
 == Nodes
 
 The nodes computed with the dual information (above).
 
 == Edge paths
 
+Traced before the voxels are given to the boxes, through the mesh itself.
+
 + Each pair of neighbouring box corners (12 per box) is a primary edge,
   shared by every box having the same two dual regions as neighbouring
   corners along the same axis (1 box on the mesh's surface, up to 4 inside).
-+ Its path is a cheapest path (Dijkstra over grid corners, 6 neighbours each)
-  from the node of the lower dual region to the node of the upper one.
-+ *Shared surface*: the grid edges on the skin of every primary region sharing
-  the edge: each owns some but not all (1 to 3) of the 4 voxels around the
-  grid edge. For an inner edge, that is the line where its 4 primary regions
-  meet; on a face, where 2 meet; on the surface, the region's own boundary.
-+ *Cost*: 1 minus the reducers of the grid edge: 0.2 if it is *sharp*, 0.5
-  if it is on the boundary of the voxel mesh (one of the 4 cells around it
-  empty or outside the grid); both apply together (0.3). Sharp: in the skin
-  of at least one primary region sharing the edge, the quads at the grid edge
-  have distinct normals, i.e. the region does not own exactly 2 side by side
-  voxels of the 4 around it.
++ Its path is a cheapest path over grid corners (6 neighbours each) from the
+  node of the lower dual region to the node of the upper one. There are 2
+  kinds:
+  - *Internal* (one of its nodes is internal: its dual region has a child
+    and a parent along every axis): along grid edges on or inside the mesh
+    (at least one of the 4 voxels around them); every move costs 1; a move
+    inside the mesh (all 4 cells voxels) and not in the edge's direction
+    ($+a$) may not follow another such move, so inside, every second move
+    at least goes along the edge (Dijkstra over (corner, whether the last
+    move was such a move)).
+  - *Boundary* (the others): along grid edges on the mesh's boundary (1 to 3
+    of the 4 cells around them voxels). $C(E)$: the normals of the
+    polycube's faces along the edge (between a quadrant around it with a box
+    and one without, towards the empty one); $C(e)$: the same for the
+    mesh's boundary quads at a grid edge $e$. A move along $e$ costs
+    $d(e) + |C(E)| - |C(e) inter C(E)| + |C(e) without C(E)|$, $d(e)$ the
+    distance from the middle of $e$ to the line through the two nodes: plus 1
+    for each normal of the polycube's faces along the edge missing from the
+    mesh's surface there, and 1 for each normal of the mesh's surface there
+    that is not one of them.
 + *Order*: the edges with an internal node (its dual region has a child
   and a parent along every axis) are traced first, then the others; each
   group from the shortest to the longest, by the Euclidean distance between
   their nodes (ties: creation order).
-+ *No reuse*: a path goes through no grid corner of a path traced before it,
-  but its own two nodes.
++ *No reuse*: a boundary path goes through no surface grid corner (on the
+  mesh's open surface) of a path traced before it, but its own two nodes.
+  Internal paths have no such restriction.
 + *Pre-allocated steps*: at a node, each edge goes in a signed parametric
   direction ($+a$ at its lower node, $-a$ at its upper node, $a$ its axis).
-  If the grid step from the node in that direction is on the edge's shared
-  surface, it and the grid corner it reaches are pre-allocated for that edge:
-  its path starts (ends) by that step, and no other path goes through that
+  If the path may take the grid step from the node in that direction (see
+  its kind above), it and the grid corner it reaches are pre-allocated for that edge: its
+  path starts (ends) by that step, and no other path goes through that
   corner (error if it is already taken or pre-allocated for another edge).
-  Otherwise the path starts (ends) by any step on the shared surface in a
-  direction of none of the node's edges. All the edges count, traced yet or
-  not.
+  Otherwise the path starts (ends) by any step in a direction of none of the
+  node's edges. All the edges count, traced yet or not.
 + No path: error. Two nodes at the same corner: error.
+
+== Voxels around the nodes and along the edges
+
+The voxels go to the boxes in 3 steps; each step only fills the voxels the
+steps before it left. First, in this order:
+
++ *Nodes*: around each node, the voxel in the octant of each box having the
+  node's dual region as a corner (the box at corner $k$ takes the voxel at
+  $"node" - k$ bitwise) goes to that box, even if it is in another dual
+  region.
++ *Edges*: along each path, at every step going in the edge's direction
+  ($+a$, from the lower node to the upper one), the 4 voxels around the
+  step's grid edge go to the boxes sharing the edge by quadrant around it
+  (their side along the two other axes): the pattern of its up to 4 primary
+  regions. Steps in any other direction fill nothing.
+
+Later writes win within this step. These voxels alone are exported as
+`_boundary_assigned.vtu`.
+
+== Voxels: interfaces (second step)
+#code("src/PrimaryRegions.cpp: assignInterfaces")
+
+For every side shared by two boxes ($A$ below $B$ along an axis $a$):
+
++ *Surface*: the 4 nodes of the side form a quad, split into 2 triangles
+  along the diagonal giving the smallest total area.
++ *Voxels*: each voxel the nodes and paths left whose cube a triangle
+  crosses (separating axis test) goes to $A$ if its center is below the
+  triangle's plane along $a$, else to $B$; its neighbour above along $a$
+  (given to $A$) or below (given to $B$) then goes to the other box. A voxel
+  already in a box, or touching a node or a grid corner of an edge path (one
+  of its 8 corners), is left out.
+
+The result is exported as `_interfaces.vtu`.
+
+== Leftovers: flooding (third step)
+
+The voxels still in no box are flooded from the others, breadth first over
+face neighbours, from all of them at once (in voxel order), so that every
+primary region grows evenly. The result, the final primary regions, is
+exported as `_after_flooding.vtu`. Only voxels no primary
+region can reach (a separate part of the mesh) stay in none.
 
 == Skin sides
 
 Each primary region's skin (its boundary quads, see `MeshRegionBoundaries`) is
 split into patches by its 12 edge paths: a flood over skin quads sharing an
-edge, never crossing a grid edge of a path. Each box edge has the axis along
+edge, never crossing a grid edge of a path, nor between two quads with
+opposite normals (same axis, opposite signs), nor between two sides of one
+voxel when the voxel one step along each of their normals is in the region:
+then the region only touches itself through that edge, and the two quads are
+not neighbours on its surface. Each box edge has the axis along
 which its two nodes are adjacent. A patch's normal is along the one axis
 missing among the axes of the edges bordering it, towards the end of the box
 (low or high along that axis) all of those edges are on.

@@ -1,0 +1,4 @@
+- Update the doc as well as the code
+- Update the tests as well as the code
+- Do not compile expect if asked
+- Do not launch test expect if asked

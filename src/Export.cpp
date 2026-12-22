@@ -6,8 +6,8 @@
 #include "RegionExporter.hpp"
 #include "VoxelExporter.hpp"
 
-#include <numeric>
 #include <algorithm>
+#include <numeric>
 #include <unordered_map>
 
 namespace
@@ -186,15 +186,37 @@ std::string writeRegions(const std::vector<const MeshRegion*>& regions, const Cu
     return path;
 }
 
-/// Every voxel with its primary region before the flood (-1: unclaimed) and
-/// its dual region.
-std::string writeBeforeFlooding(const VoxelMeshCutter& cutter, const CutterVoxelFields& fields,
-                                const std::string& prefix)
+/// Every voxel with the primary region the nodes and edge paths give it (-1:
+/// none) and its dual region.
+std::string writeBoundaryAssigned(const VoxelMeshCutter& cutter, const CutterVoxelFields& fields,
+                                  const std::string& prefix)
 {
     VoxelExporter exporter(cutter.mesh());
     exporter.addField("primary", cutter.claimedPrimaryRegionField()).addField("dual", fields.dual);
-    exporter.write(prefix + "_before_flooding.vtu");
-    return prefix + "_before_flooding.vtu";
+    exporter.write(prefix + "_boundary_assigned.vtu");
+    return prefix + "_boundary_assigned.vtu";
+}
+
+/// Every voxel with its primary region after the nodes, the edge paths and the
+/// interfaces (-1: none), and its dual region.
+std::string writeInterfaces(const VoxelMeshCutter& cutter, const CutterVoxelFields& fields,
+                            const std::string& prefix)
+{
+    VoxelExporter exporter(cutter.mesh());
+    exporter.addField("primary", cutter.interfacePrimaryRegionField()).addField("dual", fields.dual);
+    exporter.write(prefix + "_interfaces.vtu");
+    return prefix + "_interfaces.vtu";
+}
+
+/// Every voxel with its final primary region, after the flood (-1: none), and
+/// its dual region.
+std::string writeAfterFlooding(const VoxelMeshCutter& cutter, const CutterVoxelFields& fields,
+                               const std::string& prefix)
+{
+    VoxelExporter exporter(cutter.mesh());
+    exporter.addField("primary", cutter.primaryRegionField()).addField("dual", fields.dual);
+    exporter.write(prefix + "_after_flooding.vtu");
+    return prefix + "_after_flooding.vtu";
 }
 
 std::string writeCuts(const VoxelMeshCutter& cutter, const std::string& prefix)
@@ -243,6 +265,7 @@ std::string writeEdges(const VoxelMeshCutter& cutter, const DualTable& table, co
 {
     std::vector<Polyline> lines;
     IntField index("edge"), axis("axis"), dual0("dual0"), dual1("dual1"), length("length"), primaries("primaries");
+    RealField weight("weight");
     for (std::size_t e = 0; e < cutter.primaryEdges().size(); ++e)
     {
         const auto& edge = cutter.primaryEdges()[e];
@@ -253,9 +276,31 @@ std::string writeEdges(const VoxelMeshCutter& cutter, const DualTable& table, co
         dual1.add(table.indexOf.at(edge.duals[1]));
         length.add(asInt(edge.path.size()) - 1);
         primaries.add(asInt(edge.primaries.size()));
+        weight.add(std::accumulate(edge.weights.begin(), edge.weights.end(), 0.0));
     }
-    writePolylines(lines, prefix + "_edges.vtu", {index, axis, dual0, dual1, length, primaries});
+    writePolylines(lines, prefix + "_edges.vtu", {index, axis, dual0, dual1, length, primaries}, {weight});
     return prefix + "_edges.vtu";
+}
+
+/// One line per step of every edge path, with its edge and its weight.
+std::string writeEdgeSteps(const VoxelMeshCutter& cutter, const std::string& prefix)
+{
+    std::vector<Polyline> lines;
+    IntField index("edge");
+    RealField weight("weight");
+    for (std::size_t e = 0; e < cutter.primaryEdges().size(); ++e)
+    {
+        const auto& edge = cutter.primaryEdges()[e];
+        const Polyline line = edgePolyline(cutter.mesh(), edge);
+        for (std::size_t i = 0; i < edge.weights.size(); ++i)
+        {
+            lines.push_back({line[i], line[i + 1]});
+            index.add(asInt(e));
+            weight.add(edge.weights[i]);
+        }
+    }
+    writePolylines(lines, prefix + "_edge_steps.vtu", {index}, {weight});
+    return prefix + "_edge_steps.vtu";
 }
 
 std::string writePrimarySkins(const VoxelMeshCutter& cutter, const std::string& prefix)
@@ -370,10 +415,13 @@ std::vector<std::string> exportAll(VoxelMeshCutter& cutter, const std::string& p
     return {writeVoxels(cutter.mesh(), fields, prefix),
             writeRegions({table.duals.begin(), table.duals.end()}, fields, prefix + "_dual.pvd"),
             writeRegions(primaryRegions, fields, prefix + "_primary.pvd"),
-            writeBeforeFlooding(cutter, fields, prefix),
+            writeBoundaryAssigned(cutter, fields, prefix),
+            writeInterfaces(cutter, fields, prefix),
+            writeAfterFlooding(cutter, fields, prefix),
             writeCuts(cutter, prefix),
             writeNodes(cutter, table, prefix),
             writeEdges(cutter, table, prefix),
+            writeEdgeSteps(cutter, prefix),
             writePrimarySkins(cutter, prefix)};
 }
 

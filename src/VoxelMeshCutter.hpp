@@ -79,6 +79,8 @@ public:
     Axis axis = Axis::X;
     /// Grid corners (VoxelMesh::cornerIndex) from one node to the other.
     std::vector<VoxelMesh::Index> path;
+    /// weights[i]: the cost of the step from path[i] to path[i + 1].
+    std::vector<double> weights;
     /// Indices in primaryRegions() of the boxes sharing the edge.
     std::vector<int> primaries;
   };
@@ -234,9 +236,12 @@ public:
 
   /// Per grid cell: index of its primary region, or -1.
   VoxelField<std::int32_t> primaryRegionField() const;
-  /// Per grid cell: index of the primary region claiming it by the node split
-  /// of its dual region, before the flood (and the smoothing), or -1.
+  /// Per grid cell: index of the primary region given it by the fill around
+  /// the nodes and along the edge paths (before the flood), or -1.
   VoxelField<std::int32_t> claimedPrimaryRegionField() const;
+  /// Per grid cell: index of its primary region after the nodes, the edge
+  /// paths and the interfaces (before the flood), or -1.
+  VoxelField<std::int32_t> interfacePrimaryRegionField() const;
 
   /// Integer coordinates of each primary region in their adjacency graph:
   /// B is one step along +a from A when B's -a side is A's +a side.
@@ -244,6 +249,7 @@ public:
   std::vector<Index3> primaryRegionCoordinates() const;
 
 private:
+  VoxelField<std::int32_t> asField(const PerVoxel<std::int32_t> &primaryOf) const;
   struct DualStructure {
     PerVoxel<MeshRegion *> regionOf;
     PerVoxel<std::uint8_t> cutFaces;
@@ -259,7 +265,8 @@ private:
     std::vector<PrimaryRegion> regions;
     std::vector<PrimaryEdge> edges;
     PerVoxel<std::int32_t> primaryOf;
-    PerVoxel<std::int32_t> claimedPrimaryOf;
+    PerVoxel<std::int32_t> nodeAndEdgePrimaryOf;
+    PerVoxel<std::int32_t> interfacePrimaryOf;
     std::unordered_map<const MeshRegion *, Index3> nodes;
     std::size_t unclaimedVoxels = 0;
   };

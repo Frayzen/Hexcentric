@@ -13,7 +13,7 @@ void addFieldsAndWrite(VtuGrid& grid, const std::vector<IntField>& fields, const
 } // namespace
 
 void writePolylines(const std::vector<Polyline>& lines, const std::string& path,
-                    const std::vector<IntField>& fields)
+                    const std::vector<IntField>& fields, const std::vector<RealField>& realFields)
 {
     VtuGrid grid;
     for (const Polyline& line : lines)
@@ -23,6 +23,8 @@ void writePolylines(const std::vector<Polyline>& lines, const std::string& path,
             pointIds.push_back(grid.addPoint(p));
         grid.addCell(VTK_POLY_LINE, pointIds);
     }
+    for (const RealField& field : realFields)
+        grid.addCellField(field);
     addFieldsAndWrite(grid, fields, path);
 }
 
