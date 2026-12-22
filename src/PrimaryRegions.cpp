@@ -172,6 +172,33 @@ void assignClaimedVoxels(const VoxelMesh &mesh, const std::vector<MeshRegion *> 
   }
 }
 
+/// Around each internal node (its dual region has a child and a parent along
+/// every axis), the voxel in the octant of each box having the node's dual
+/// region as a corner goes to that box, whichever dual region it is in.
+void claimNodeVoxels(const VoxelMesh &mesh, const std::vector<Box> &boxes,
+                     const std::vector<DualInfo> &infos, PerVoxel<std::int32_t> &primaryOf) {
+  std::unordered_map<VoxelId, BoxIndex> claimed;
+  for (BoxIndex b = 0; b < static_cast<BoxIndex>(boxes.size()); ++b)
+    for (int corner = 0; corner < 8; ++corner) {
+      const DualInfo &info = infos[boxes[b][corner]];
+      if (splitAxes(info) != 7u)
+        continue;
+      const Index3 &node = info.node;
+      const Index3 cell = node - Index3((corner >> 0) & 1, (corner >> 1) & 1, (corner >> 2) & 1);
+      const VoxelId v = mesh.voxelAt(cell);
+      if (v == EMPTY_VOXEL)
+        continue;
+      const auto [it, inserted] = claimed.try_emplace(v, b);
+      if (!inserted && it->second != b)
+        throw PrimaryRegionError("the voxel (" + std::to_string(cell[0]) + ", " +
+                                 std::to_string(cell[1]) + ", " + std::to_string(cell[2]) +
+                                 ") around the nodes is claimed by primary regions " +
+                                 std::to_string(it->second) + " and " + std::to_string(b));
+    }
+  for (const auto &[v, b] : claimed)
+    primaryOf[v] = b;
+}
+
 /// Breadth first from every claimed voxel at once, so that the primary
 /// regions grow evenly.
 void floodUnclaimedVoxels(const VoxelMesh &mesh, PerVoxel<std::int32_t> &primaryOf) {
@@ -314,7 +341,7 @@ double signedDistance(const Vec3d &p, const std::array<Triangle, 2> &triangles, 
 class InterfaceSmoother {
 public:
   /// Voxels closer to the surface than this (in voxel lengths) stay.
-  static constexpr double minDistance = 0.5;
+  static constexpr double minDistance = 1.0;
 
   InterfaceSmoother(const VoxelMesh &mesh, const Interface &interface,
                     const std::unordered_set<Index> &nodes, PerVoxel<std::int32_t> &primaryOf)
@@ -368,42 +395,43 @@ private:
     return false;
   }
 
-  /// Whether, after swapping the voxel, primary region `region` owns exactly
-  /// two diagonal cells of the 4 around the grid edge (cellsAroundEdge's
-  /// order: cells 0 and 3 are diagonal, as are 1 and 2).
-  bool isPinchedAt(const Index3 &low, int axis, VoxelId v, std::int32_t region) const {
-    std::array<bool, 4> owned{};
-    const auto cells = VoxelMesh::cellsAroundEdge(low, axisFromIndex(axis));
-    for (int n = 0; n < 4; ++n) {
-      const VoxelId u = mesh_.voxelAt(cells[n]);
-      const std::int32_t owner = u == v ? otherSide(v) : u == EMPTY_VOXEL ? noBox : primaryOf_[u];
-      owned[n] = owner == region;
+  /// The primary regions of the 4 voxels around a grid edge, the voxel v
+  /// counted as `vRegion`.
+  std::set<std::int32_t> regionsAround(const Index3 &low, int axis, VoxelId v,
+                                       std::int32_t vRegion) const {
+    std::set<std::int32_t> regions;
+    for (const Index3 &cell : VoxelMesh::cellsAroundEdge(low, axisFromIndex(axis))) {
+      const VoxelId n = mesh_.voxelAt(cell);
+      const std::int32_t region = n == v ? vRegion : n == EMPTY_VOXEL ? noBox : primaryOf_[n];
+      if (region != noBox)
+        regions.insert(region);
     }
-    const int count = static_cast<int>(std::count(owned.begin(), owned.end(), true));
-    return count == 2 && owned[0] == owned[3];
+    return regions;
   }
 
-  /// Whether, after swapping the voxel, one of the two regions of the
-  /// interface is joined only by a grid edge around one of its 12 grid edges.
-  bool createsAPinch(VoxelId v) const {
+  /// Whether swapping the voxel changes the primary regions around one of
+  /// its 12 grid edges where 3 or more meet, before or after the swap: it
+  /// would break a junction line or create one.
+  bool changesAJunction(VoxelId v) const {
     const Index3 &cell = mesh_.position(v);
     for (int axis = 0; axis < 3; ++axis)
       for (int c = 0; c < 8; ++c) {
         const Index3 offset = VoxelMesh::cubeCornerOffset(c);
         if (offset[axis] != 0)
           continue;
-        for (const BoxIndex region : {interface_.low, interface_.high})
-          if (isPinchedAt(cell + offset, axis, v, region))
-            return true;
+        const auto before = regionsAround(cell + offset, axis, v, primaryOf_[v]);
+        const auto after = regionsAround(cell + offset, axis, v, otherSide(v));
+        if ((before.size() >= 3 || after.size() >= 3) && before != after)
+          return true;
       }
     return false;
   }
 
   /// An interface voxel more than minDistance on the wrong side, touching no
-  /// node and leaving no region pinched along a grid edge.
+  /// node and changing no junction.
   bool isSwappable(VoxelId v) const {
     return isInterfaceVoxel(v) && !touchesANode(v) && wrongSideDistance(v) > minDistance &&
-           !createsAPinch(v);
+           !changesAJunction(v);
   }
 
   void push(VoxelId v) {
@@ -672,11 +700,9 @@ void traceEdgePath(const VoxelMesh &mesh, const SharedSurface &surface,
     edge.path.push_back(to);
 }
 
-/// The edges with an internal node (its dual region has a child and a parent
-/// along every axis) first, then the others; each group from the shortest to
-/// the longest (Euclidean distance between their nodes; ties: first in
-/// `edges`). Each avoids the grid corners of the paths traced before it and
-/// those pre-allocated for the other edges.
+/// The edges from the shortest to the longest (Euclidean distance between
+/// their nodes; ties: first in `edges`), each avoiding the grid corners of
+/// the paths traced before it and those pre-allocated for the other edges.
 void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
                     const std::vector<DualInfo> &infos, const DualIndexMap &index,
                     std::vector<PrimaryEdge> &edges) {
@@ -684,16 +710,9 @@ void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primary
     const Index3 d = infos[index.at(edge.duals[1])].node - infos[index.at(edge.duals[0])].node;
     return d.cast<double>().matrix().norm();
   };
-  auto hasInternalNode = [&](const PrimaryEdge &edge) {
-    return splitAxes(infos[index.at(edge.duals[0])]) == 7u ||
-           splitAxes(infos[index.at(edge.duals[1])]) == 7u;
-  };
   std::vector<std::size_t> order(edges.size());
   std::iota(order.begin(), order.end(), 0);
   std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-    const bool internalA = hasInternalNode(edges[a]), internalB = hasInternalNode(edges[b]);
-    if (internalA != internalB)
-      return internalA;
     return length(edges[a]) < length(edges[b]);
   });
 
@@ -1114,6 +1133,7 @@ void VoxelMeshCutter::computePrimaryRegions() {
   std::string skinError;
   try {
     assignClaimedVoxels(mesh_, duals, infos, claims, result.primaryOf);
+    claimNodeVoxels(mesh_, boxes, infos, result.primaryOf);
     result.claimedPrimaryOf = result.primaryOf;
     result.unclaimedVoxels = static_cast<std::size_t>(
         std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));

@@ -17,15 +17,17 @@ To find the primary regions:
 
 To smooth out primary region's interfaces:
 - we consider the 4 interface nodes of region A and of region B and we decompose this quad in 2 triangles among the 2 possibilities by chosing the decomposition that minimizes the overall surface. 
-- an interface voxel is assumed "swappable" if the distance from its barycenter to the triangular surface is higher than 0.5 voxel length.
+- an interface voxel is assumed "swappable" if the distance from its barycenter to the triangular surface is higher than 1 voxel length.
 - we swap voxels as long as we have some candidate. after swapping a voxel, we update the queues by adding the potential neighbours of the swapped voxels and we repeat. 
 Some edge cases:
+    * around each internal node (nodes with having a child and a parent for each axis), the voxel in each box's octant belongs to that box's primary region, even if it is in another dual region. These voxels are set before flooding and are never swapped. If two nodes claim the same voxel for different primary regions, it is an error.
     * [voxel touching a primary node] are never considered candidates.
-    * the swap must not connect or separate a region only through an edge (if it leaves a primary region owning exactly two diagonal cells of the four)
+    * a swap is forbidden if it changes the set of primary regions around one of its grid edges where 3 or more primary regions meet, before or after the swap (it must not break a junction line nor create a new one).
 
 To find the edges (or paths):
+
 - between each adjacent nodes, we need to find an edge and ensure that this edge exists in every primary region that uses both of the nodes. therefore, we compute the surface intersection of the primary regions using both of the nodes as a quad mesh.
-- the path are computed sequentially starting with the ones involving internal nodes first and the other ones after. the order of the path tracing is from the shortest to the longest using the Euclidean distance between the nodes as a proxy.
+- the path are computed sequentially starting from the shortest to the longest using the Euclidean distance between the nodes as a proxy.
 - if another path on the node goes in a specific signed direction in the parametric space (X+, X-, Y+, Y-, Z+, Z-), another path cannot exit nor enter the node using this direction (it is reserved for the specified path). in other words, both the edge and the corner in the direction of each existing edge are pre-allocated for the specified edges and they are required to start (or end) by the said edge. the edges that do would like to take a direction that doesnt existed are assigned another edge that works for them (i.e. is on the intersection of all primary regions sharing that edge).
 - a path may not reuse a surface corner already taken by another path
 - the path is computed using a shortest path algorithm between the node where each edge has a distance 1 with bonuses acting as "reducers" of the cost.

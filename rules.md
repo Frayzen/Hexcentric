@@ -14,8 +14,6 @@ For the heuristic we will stick to something simple:
 - We cut right between A and this furthest boundary if it is allowed (see next section)
 - At the end, please output the average scaledJacobian obtained as "AVERAGE SCALED JACOBIAN : XXX"
 
-* If after any cut, a dual region ends up having no child nor parent on an axis, a cut is automatically added in its middle following the given axis
-
 Allowed cut (from a voxel "seed")
 - a cut is allowed if the seed can "see" at least one cut of each other axis. a cut can see another cut if a sequence of voxel can link the cutting surface to the seed in a straight way (following only one axis).
 - a cut is allowed if it is at distance > 1 from every other cut sharing the same normal 

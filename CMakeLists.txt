@@ -15,6 +15,8 @@ option(HEXCENTRIC_SMOOTH_INTERFACES "Smooth the interfaces between primary regio
 
 # Dependencies
 find_package(Eigen3 REQUIRED NO_MODULE)
+# Workaround: Arch's VTK asks for FastFloat 8 but 9 is installed (header-only,
+# compatible). Finding it first provides the FastFloat::fast_float target.
 find_package(FastFloat QUIET)
 
 find_package(VTK REQUIRED COMPONENTS

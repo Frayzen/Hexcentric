@@ -229,6 +229,15 @@ the whole region. The boxes sharing a region differ only along axes whose
 plane is used, so the extended parts never overlap (`extendClaims` checks
 it).
 
+== Voxels around the nodes
+
+Then, around each internal node (its dual region has a child and a parent
+along every axis), the voxel in the octant of each box having the node's
+dual region as a corner (the box at corner $k$ takes the voxel at
+$"node" - k$ bitwise) goes to that box, even if it is in another dual region:
+every primary region touches its internal nodes. These voxels touch a node, so
+smoothing never swaps them. Two boxes claiming the same voxel: error.
+
 == Leftovers: flooding
 
 The pieces still claimed by no box (a combination of sides no box has along
@@ -255,12 +264,13 @@ along an axis $a$):
   with a positive distance, or of $B$ with a negative one, is on the wrong
   side by that much.
 + *Swappable*: an interface voxel (a voxel of $A$ with a face neighbour in
-  $B$, or the other way round) more than 0.5 voxel length on the wrong side.
+  $B$, or the other way round) more than 1 voxel length on the wrong side.
   A voxel touching a node (one of its 8 corners) never is, nor one whose swap
-  would leave one of the two regions owning exactly two diagonal cells of
-  the 4 around one of its 12 grid edges: joined (or split) only along that
-  edge, its skin would meet itself there and its patches would leak into
-  each other.
+  would change a *junction*: the set of primary regions around one of its 12
+  grid edges changes, and 3 or more meet there before or after the swap. The
+  lines where 3 or 4 regions meet stay where they are, continuous and with no
+  new ones, so the paths of inner box edges can follow them and the skins
+  split into clean faces.
 + *Swaps*: swappable voxels are queued, farthest first, and each one taken
   (skipping entries no longer swappable) joins the other region; its face
   neighbours are queued again if swappable. It stops when the queue is
@@ -287,10 +297,8 @@ The nodes computed with the dual information (above).
   of at least one primary region sharing the edge, the quads at the grid edge
   have distinct normals, i.e. the region does not own exactly 2 side by side
   voxels of the 4 around it.
-+ *Order*: the edges with an internal node (its dual region has a child
-  and a parent along every axis) are traced first, then the others; each
-  group from the shortest to the longest, by the Euclidean distance between
-  their nodes (ties: creation order).
++ *Order*: the edges are traced from the shortest to the longest, by the
+  Euclidean distance between their nodes (ties: creation order).
 + *No reuse*: a path goes through no grid corner of a path traced before it,
   but its own two nodes.
 + *Pre-allocated steps*: at a node, each edge goes in a signed parametric
