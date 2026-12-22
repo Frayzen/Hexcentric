@@ -96,13 +96,12 @@ TEST(CutHeuristic, BoundaryIsOne)
         ASSERT_FALSE(std::isnan(h.scaledJacobian[v]));
         const bool boundary = mesh.neighbours(v).size() < 6;
         if (boundary)
-            EXPECT_EQ(h.cutHeuristic[v], 1.0);
+            EXPECT_DOUBLE_EQ(h.cutHeuristic[v], h.parametricVolume[v]);
     }
 
     // Every metric is the one of the voxel's hexahedron, but the scaled
-    // Jacobian, the normalized distortion and the heuristic are 1 on the
-    // boundary; elsewhere the heuristic is their mean times the parametric
-    // volume.
+    // Jacobian and the normalized distortion are 1 on the boundary, and the
+    // heuristic is their mean times the parametric volume.
     const Cubifier& cubifier = box.cubifiers[0];
     for (std::size_t hex = 0; hex < cubifier.hexes().size(); ++hex)
     {
@@ -112,9 +111,8 @@ TEST(CutHeuristic, BoundaryIsOne)
         EXPECT_EQ(h.scaledJacobian[v], boundary ? 1.0 : cubifier.scaledJacobians()[hex]);
         EXPECT_EQ(h.normalizedDistortion[v], boundary ? 1.0 : cubifier.hexDistortions()[hex]);
         EXPECT_EQ(h.parametricVolume[v], cubifier.parametricVolumes()[hex]);
-        if (!boundary)
-            EXPECT_DOUBLE_EQ(h.cutHeuristic[v], h.parametricVolume[v] *
-                                                    (h.scaledJacobian[v] + h.normalizedDistortion[v]) / 2.0);
+        EXPECT_DOUBLE_EQ(h.cutHeuristic[v], h.parametricVolume[v] *
+                                                (h.scaledJacobian[v] + h.normalizedDistortion[v]) / 2.0);
     }
 }
 
@@ -144,6 +142,31 @@ TEST(CutHeuristic, RegionBoundariesAreOne)
     EXPECT_GT(acrossRegions, 0);
 }
 
+TEST(CutPlanner, SmoothedHeuristicIsTheMeanOverTheVoxelAndItsNeighbours)
+{
+    const CutBox box(makeBox(12, 8, 6));
+    const CutHeuristic h = computeCutHeuristic(box.cutter, box.cubifiers);
+    const VoxelMesh& mesh = box.mesh;
+    for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+    {
+        if (std::isnan(h.cutHeuristic[v]))
+        {
+            EXPECT_TRUE(std::isnan(h.smoothedHeuristic[v]));
+            continue;
+        }
+        double sum = h.cutHeuristic[v];
+        int count = 1;
+        mesh.forEachNeighbour(v, [&](VoxelId n) {
+            if (!std::isnan(h.cutHeuristic[n]))
+            {
+                sum += h.cutHeuristic[n];
+                ++count;
+            }
+        });
+        EXPECT_NEAR(h.smoothedHeuristic[v], sum / count, 1e-12);
+    }
+}
+
 TEST(CutPlanner, GrowsToASecondDualRegionAndCutsAtTheProjection)
 {
     const CutBox box(makeBox(12, 8, 6));
@@ -153,9 +176,9 @@ TEST(CutPlanner, GrowsToASecondDualRegionAndCutsAtTheProjection)
     const VoxelMeshCutter& cutter = box.cutter;
     ASSERT_NE(plan.start, EMPTY_VOXEL);
 
-    // The start is the lowest value.
+    // The start is the lowest smoothed value.
     for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
-        EXPECT_GE(h.cutHeuristic[v], h.cutHeuristic[plan.start]);
+        EXPECT_GE(h.smoothedHeuristic[v], h.smoothedHeuristic[plan.start]);
 
     // Grown from the start, always next to the cluster before it; every
     // voxel but the last in the start's dual region, the last in another.

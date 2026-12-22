@@ -24,6 +24,13 @@ void checkVoxel(const VoxelMesh &mesh, VoxelId id, const std::string &caller) {
                                 std::to_string(id));
 }
 
+template <typename Set> bool overlaps(const Set &a, const Set &b) {
+  for (const auto &cell : a)
+    if (b.count(cell))
+      return true;
+  return false;
+}
+
 void checkAxis(Axis axis, const std::string &caller) {
   if (!isValidAxis(axis))
     throw std::invalid_argument("VoxelMeshCutter::" + caller + ": invalid axis " +
@@ -84,19 +91,30 @@ bool VoxelMeshCutter::isLinked(VoxelId id, Axis axis, int dir) const {
          !(dual_.cutFaces[id] & faceBit(axis, dir));
 }
 
-bool VoxelMeshCutter::canCut(VoxelId id, Axis axis) const {
+bool VoxelMeshCutter::canCut(VoxelId id, Axis axis) const { return cutRefusal(id, axis).empty(); }
+
+std::string VoxelMeshCutter::cutRefusal(VoxelId id, Axis axis) const {
   checkVoxel(mesh_, id, "canCut");
   checkAxis(axis, "canCut");
   if (!isLinked(id, axis, +1))
-    return false;
+    return std::string("the seed is not linked to its +") + axisName(axis) + " neighbour";
   const unsigned otherAxes = 7u & ~(1u << axisIndex(axis));
   if ((visibility(id) & otherAxes) != otherAxes)
-    return false;
+    return "the seed does not see a cut along every other axis";
   const VoxelMesh::Index plane = mesh_.position(id)[axisIndex(axis)] + 1;
-  for (int cut = 0; cut < cutCount(); ++cut)
-    if (cutAxis(cut) == axis && std::abs(plane - cutPlane(cut)) <= 1)
-      return false;
-  return true;
+  std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>> planned;
+  for (int cut = 0; cut < cutCount(); ++cut) {
+    if (cutAxis(cut) != axis || std::abs(plane - cutPlane(cut)) > 1)
+      continue;
+    if (planned.empty())
+      planned = footprint(id, axis);
+    if (overlaps(planned, dual_.cutFootprints[static_cast<std::size_t>(cut)]))
+      return std::string("its plane ") + axisName(axis) + " = " + std::to_string(plane) + " is " +
+             std::to_string(std::abs(plane - cutPlane(cut))) + " voxel(s) from cut " +
+             std::to_string(cut) + " (" + axisName(axis) + " = " + std::to_string(cutPlane(cut)) +
+             ") and they overlap along " + axisName(axis);
+  }
+  return {};
 }
 
 const VoxelMeshCutter::RegionSet &VoxelMeshCutter::dualNeighbours(const MeshRegion &region) const {
@@ -140,6 +158,7 @@ void VoxelMeshCutter::cut(VoxelId seed, Axis axis) {
 
   // floo fill the surface in the mesh
   const std::vector<VoxelId> surface = cutSurface(seed, axis);
+  auto cutFootprint = footprint(seed, axis);
   // definition of the splits with a set of voxel above and under the surface for each region
   std::vector<Split> splits = createSplitsFromSurface(surface, axis);
   if (splits.empty())
@@ -152,6 +171,7 @@ void VoxelMeshCutter::cut(VoxelId seed, Axis axis) {
   markVisible(surface, axis);
   dual_.cutAxes.push_back(axis);
   dual_.cutPlanes.push_back(mesh_.position(seed)[axisIndex(axis)] + 1);
+  dual_.cutFootprints.push_back(std::move(cutFootprint));
   rebuildPrimaryRegions();
 }
 
@@ -159,6 +179,18 @@ std::vector<VoxelId> VoxelMeshCutter::cutSurface(VoxelId seed, Axis axis) const 
   Flooder<VoxelMesh> flooder(mesh_);
   flooder.setNeighbourhood(voxelNeighbourhood(Connectivity::Face, allAxesExcept(axis)));
   return flooder.flood(seed);
+}
+
+std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>>
+VoxelMeshCutter::footprint(VoxelId seed, Axis axis) const {
+  std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>> cells;
+  const int a = axisIndex(axis);
+  for (const VoxelId v : cutSurface(seed, axis))
+    if (isLinked(v, axis, +1)) {
+      const Index3 p = mesh_.position(v);
+      cells.emplace(p[(a + 1) % 3], p[(a + 2) % 3]);
+    }
+  return cells;
 }
 
 std::vector<VoxelMeshCutter::Split>

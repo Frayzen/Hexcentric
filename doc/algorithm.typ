@@ -151,9 +151,11 @@ along both other axes: it "sees" a cut of each other axis. A voxel is visible
 along $b$ when a straight line of voxels along $b$ joins it to a cut normal
 to $b$: after each cut, from every voxel of its surface (the 2D flood), the
 voxels in line with it along the cut's axis are marked, both ways, up to the
-mesh's boundary (through other cuts). The cut's plane must also be more than
-1 voxel away from the plane of every other cut normal to $a$ (the plane of
-a cut is its seed's coordinate along $a$ plus 1). The first cut does not use
+mesh's boundary (through other cuts). The cut must also be more than 1 voxel
+away from every other cut normal to $a$ that it overlaps when both are seen
+along $a$: their planes (a cut's seed's coordinate along $a$ plus 1) are
+compared only if their footprints (the cells of the 2D flood whose link along
+$+a$ is still there) share a cell. Cuts that do not overlap may share a plane. The first cut does not use
 it (nothing is visible yet); automatic cuts do.
 
 = Primary regions <primary>
@@ -173,15 +175,15 @@ For each dual region:
 
 Nodes are placed once the boxes are known (below):
 
-+ *Polycube corner labels* $L(c)$: the boxes having the region as a corner
++ *Polycube corner pattern* $O(c)$: the boxes having the region as a corner
   fill some of the 8 octants around its node (the box with the region at
-  corner $k$ is in octant $7 - k$). Each face between a filled octant and an
-  empty one is a face of the polycube at that corner, labelled by the
-  direction it faces ($-X, +X, -Y, +Y, -Z, +Z$, towards the empty octant).
-+ *Vertex labels* $L(v)$: for every corner $v$ of the region's voxels, the
-  labels (outward normals) of the region's quads on the mesh's surface
-  incident to $v$.
-+ *Similarity*: $s_c (v) = |L(v) inter L(c)| - |L(v) without L(c)|$.
+  corner $k$ is in octant $7 - k$); the others are outside the polycube.
++ *Vertex pattern* $O(v)$: for every corner $v$ of the region's voxels, which
+  of the 8 voxels around $v$ belong to the mesh (to any dual region; cells
+  outside the grid are empty).
++ *Similarity*: $s_c (v)$, the number of octants on which $O(v)$ and $O(c)$
+  agree (0 to 8). Unlike face labels, it tells a concave corner from a
+  convex one with the same faces (a lone voxel's tip from a valley).
 + *Candidates* $C(R)$: the vertices with the highest similarity.
 + *Zones*: along an axis $a$, the regions joined by box edges along the two
   other axes share their polycube coordinate on $a$: they form a zone $Z_a$
@@ -238,6 +240,9 @@ region can reach (a separate part of the mesh) stay in none.
 == Interface smoothing
 #code("src/PrimaryRegions.cpp: smoothInterfaces, InterfaceSmoother")
 
+Can be turned off at build time: `cmake -DHEXCENTRIC_SMOOTH_INTERFACES=OFF`
+(on by default).
+
 Splitting each dual region through its own node makes the boundary between
 two primary regions a staircase when the nodes of their shared side are not
 on one plane. For every pair of boxes sharing a side (box $A$ below box $B$
@@ -250,8 +255,12 @@ along an axis $a$):
   with a positive distance, or of $B$ with a negative one, is on the wrong
   side by that much.
 + *Swappable*: an interface voxel (a voxel of $A$ with a face neighbour in
-  $B$, or the other way round) more than 1 voxel length on the wrong side.
-  A voxel touching a node (one of its 8 corners) never is.
+  $B$, or the other way round) more than 0.5 voxel length on the wrong side.
+  A voxel touching a node (one of its 8 corners) never is, nor one whose swap
+  would leave one of the two regions owning exactly two diagonal cells of
+  the 4 around one of its 12 grid edges: joined (or split) only along that
+  edge, its skin would meet itself there and its patches would leak into
+  each other.
 + *Swaps*: swappable voxels are queued, farthest first, and each one taken
   (skipping entries no longer swappable) joins the other region; its face
   neighbours are queued again if swappable. It stops when the queue is
@@ -278,15 +287,21 @@ The nodes computed with the dual information (above).
   of at least one primary region sharing the edge, the quads at the grid edge
   have distinct normals, i.e. the region does not own exactly 2 side by side
   voxels of the 4 around it.
-+ *Order*: the edges are traced from the shortest to the longest, by the
-  Euclidean distance between their nodes (ties: creation order).
++ *Order*: the edges with an internal node (its dual region has a child
+  and a parent along every axis) are traced first, then the others; each
+  group from the shortest to the longest, by the Euclidean distance between
+  their nodes (ties: creation order).
 + *No reuse*: a path goes through no grid corner of a path traced before it,
   but its own two nodes.
-+ *Reserved directions*: at a node, each edge goes in a signed parametric
++ *Pre-allocated steps*: at a node, each edge goes in a signed parametric
   direction ($+a$ at its lower node, $-a$ at its upper node, $a$ its axis).
-  A path may not leave or enter a node by a grid step in a direction of
-  another edge of that node: that direction is reserved for it. All the
-  node's edges count, traced yet or not.
+  If the grid step from the node in that direction is on the edge's shared
+  surface, it and the grid corner it reaches are pre-allocated for that edge:
+  its path starts (ends) by that step, and no other path goes through that
+  corner (error if it is already taken or pre-allocated for another edge).
+  Otherwise the path starts (ends) by any step on the shared surface in a
+  direction of none of the node's edges. All the edges count, traced yet or
+  not.
 + No path: error. Two nodes at the same corner: error.
 
 == Skin sides
@@ -367,12 +382,15 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
   `scaledJacobian` and `normalizedDistortion`). There the skin's staircases
   spoil them whatever the parametrization, and would otherwise always win.
 + *Heuristic*: $V_"hex" dot ("normalizedDistortion" + "scaledJacobian") \/ 2$,
-  set to 1 on the boundary (`cutHeuristic`). $V_"hex"$ is the hexahedron's volume in parametric space
+  both with the boundary set to 1, so $V_"hex"$ on the boundary
+  (`cutHeuristic`). $V_"hex"$ is the hexahedron's volume in parametric space
   (the integral of $det(J)$, exported as `parametricVolume`).
-+ *Start*: the voxel with the lowest `cutHeuristic` over all primary regions
++ *Smoothed heuristic*: per voxel, the mean of its `cutHeuristic` and those
+  of its face neighbours that have one (`smoothedHeuristic`).
++ *Start*: the voxel with the lowest `smoothedHeuristic` over all primary regions
   (ties: lowest voxel id).
 + *Cluster*: grown from it through faces, inside its primary region, always
-  adding the neighbour with the lowest `cutHeuristic`, until it reaches a
+  adding the neighbour with the lowest `smoothedHeuristic`, until it reaches a
   second dual region: the first voxel of another dual region is the last one
   added. If the region is used up first, there is no cut.
 + *A*: the cluster's barycenter (mean of its voxel centers) projected onto

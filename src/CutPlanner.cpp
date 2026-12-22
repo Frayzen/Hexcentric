@@ -28,8 +28,28 @@ bool onRegionBoundary(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &prima
   return false;
 }
 
+/// Per voxel with a value, the mean of its value and its face neighbours'
+/// that have one; NaN elsewhere.
+PerVoxel<double> smoothed(const VoxelMesh &mesh, const PerVoxel<double> &value) {
+  PerVoxel<double> result(mesh, std::numeric_limits<double>::quiet_NaN());
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v) {
+    if (std::isnan(value[v]))
+      continue;
+    double sum = value[v];
+    int count = 1;
+    mesh.forEachNeighbour(v, [&](VoxelId n) {
+      if (!std::isnan(value[n])) {
+        sum += value[n];
+        ++count;
+      }
+    });
+    result[v] = sum / count;
+  }
+  return result;
+}
+
 VoxelId lowestValue(const CutHeuristic &heuristic) {
-  const PerVoxel<double> &value = heuristic.cutHeuristic;
+  const PerVoxel<double> &value = heuristic.smoothedHeuristic;
   VoxelId lowest = EMPTY_VOXEL;
   for (VoxelId v = 0; v < static_cast<VoxelId>(value.size()); ++v)
     if (!std::isnan(value[v]) && (lowest == EMPTY_VOXEL || value[v] < value[lowest]))
@@ -38,7 +58,7 @@ VoxelId lowestValue(const CutHeuristic &heuristic) {
 }
 
 /// Grows from `start` inside its primary region, always taking the
-/// neighbour with the lowest cutHeuristic, up to and including the first
+/// neighbour with the lowest smoothedHeuristic, up to and including the first
 /// voxel of another dual region.
 std::vector<VoxelId> growCluster(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic,
                                  VoxelId start) {
@@ -47,7 +67,7 @@ std::vector<VoxelId> growCluster(const VoxelMeshCutter &cutter, const CutHeurist
   using Entry = std::pair<double, VoxelId>; // ties: lowest id
   std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> frontier;
   PerVoxel<char> queued(mesh, 0);
-  frontier.push({heuristic.cutHeuristic[start], start});
+  frontier.push({heuristic.smoothedHeuristic[start], start});
   queued[start] = 1;
 
   std::vector<VoxelId> cluster;
@@ -59,10 +79,10 @@ std::vector<VoxelId> growCluster(const VoxelMeshCutter &cutter, const CutHeurist
       break;
     mesh.forEachNeighbour(v, [&](VoxelId n) {
       if (queued[n] || heuristic.primary[n] != heuristic.primary[start] ||
-          std::isnan(heuristic.cutHeuristic[n]))
+          std::isnan(heuristic.smoothedHeuristic[n]))
         return;
       queued[n] = 1;
-      frontier.push({heuristic.cutHeuristic[n], n});
+      frontier.push({heuristic.smoothedHeuristic[n], n});
     });
   }
   return cluster;
@@ -180,7 +200,8 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
   const VoxelMesh &mesh = cutter.mesh();
   CutHeuristic heuristic{PerVoxel<std::int32_t>(mesh, -1), PerVoxel<double>(mesh, noValue),
                          PerVoxel<double>(mesh, noValue),   PerVoxel<double>(mesh, noValue),
-                         PerVoxel<double>(mesh, noValue),   PerVoxel<double>(mesh, noValue)};
+                         PerVoxel<double>(mesh, noValue),   PerVoxel<double>(mesh, noValue),
+                         PerVoxel<double>(mesh, noValue)};
 
   const VoxelField<std::int32_t> primaryField = cutter.primaryRegionField();
   for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
@@ -201,14 +222,12 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
     if (onRegionBoundary(mesh, heuristic.primary, v)) {
       heuristic.scaledJacobian[v] = 1.0;
       heuristic.normalizedDistortion[v] = 1.0;
-      heuristic.cutHeuristic[v] = 1.0;
-      continue;
     }
     heuristic.cutHeuristic[v] = heuristic.parametricVolume[v] *
                                 (heuristic.normalizedDistortion[v] + heuristic.scaledJacobian[v]) /
                                 2.0;
   }
-
+  heuristic.smoothedHeuristic = smoothed(mesh, heuristic.cutHeuristic);
   return heuristic;
 }
 

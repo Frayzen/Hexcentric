@@ -165,11 +165,13 @@ TEST(VoxelMeshCutter, DualInfo)
     EXPECT_EQ(middle.parents[0].size(), 1u);
     EXPECT_EQ(middle.children[0].size(), 1u);
     EXPECT_TRUE(middle.parents[1].empty());
-    // No box: each region is its own zone, and its candidates are the
-    // corners touching none of its surface quads, at x = 2, 3 and 4. Of
-    // these equal intervals, the one nearest the middle of its box, x = 3.
+    // No box: O(c) is all empty, so the candidates are the corners with the
+    // fewest voxels around, on the 4 long edges of the mesh at x = 2, 3 and
+    // 4. Of equal intervals, the one nearest the middle of the box: x = 3.
     EXPECT_DOUBLE_EQ(middle.target[0], 3.0);
-    EXPECT_TRUE((middle.node == Index3(3, 1, 1)).all());
+    EXPECT_EQ(middle.node[0], 3);
+    EXPECT_TRUE(middle.node[1] == 0 || middle.node[1] == 2);
+    EXPECT_TRUE(middle.node[2] == 0 || middle.node[2] == 2);
     EXPECT_THROW(cutter.dualInfo(cutter.dualRoot()), std::invalid_argument);
 }
 
@@ -225,6 +227,23 @@ TEST(VoxelMeshCutter, CutsWithTheSameNormalAreMoreThanOneVoxelApart)
     EXPECT_FALSE(cutter.canCut(mesh.id(1, 1, 2), Axis::Z)); // plane 3: distance 1
     EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 3), Axis::Z));  // plane 4: distance 2
     EXPECT_TRUE(cutter.canCut(mesh.id(1, 1, 4), Axis::Z));  // plane 5
+}
+
+TEST(VoxelMeshCutter, CutsThatDoNotOverlapCanShareAPlane)
+{
+    // A U: a base 2 voxels high and two pillars, x in [0, 2] and [5, 7].
+    VoxelMesh mesh(8, 3, 6);
+    for (int k = 0; k < 6; ++k)
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 8; ++i)
+                if (k < 2 || i < 3 || i > 4)
+                    mesh.addVoxel(i, j, k);
+    VoxelMeshCutter cutter(mesh);
+    cutter.cut(mesh.id(1, 1, 3), Axis::Z); // left pillar, plane z = 4
+    cutter.cut(mesh.id(1, 0, 0), Axis::Y);
+    cutter.cut(mesh.id(5, 1, 3), Axis::X);
+    EXPECT_EQ(cutter.cutRefusal(mesh.id(6, 1, 3), Axis::Z), ""); // same plane
+    EXPECT_EQ(cutter.cutRefusal(mesh.id(6, 1, 2), Axis::Z), ""); // plane z = 3
 }
 
 TEST(VoxelMeshCutter, VisibilityStopsAtEmptyCells)

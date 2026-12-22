@@ -116,8 +116,8 @@ void makeFirstCut(VoxelMeshCutter &cutter, Attempt &attempt) {
 void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heuristic,
                const CutPlan &plan) {
   const VoxelMesh &mesh = cutter.mesh();
-  std::cout << "Step " << step << ": lowest cutHeuristic "
-            << heuristic.cutHeuristic[plan.start] << " at voxel "
+  std::cout << "Step " << step << ": lowest smoothedHeuristic "
+            << heuristic.smoothedHeuristic[plan.start] << " at voxel "
             << formatCell(mesh.position(plan.start)) << " (primary region " << plan.primary
             << "), cluster of " << plan.cluster.size() << " / " << plan.regionVoxels
             << " voxels, bbox " << formatCell(plan.lo) << " to " << formatCell(plan.hi)
@@ -172,7 +172,7 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
               << " voxels away; cut after voxel " << formatCell(cutter.mesh().position(cut.seed))
               << ": ";
     if (!axisCut.allowed) {
-      std::cout << "NOT ALLOWED, the seed does not see a cut along every other axis\n";
+      std::cout << "NOT ALLOWED, " << cutter.cutRefusal(cut.seed, cut.axis) << "\n";
       continue;
     }
     attempt = {cut};

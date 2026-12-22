@@ -158,10 +158,12 @@ public:
 
   /// Whether a cut normal to `axis` through voxel `id` is allowed: the voxel
   /// is still linked to a +axis neighbour, visible along both other axes, and
-  /// the cut's plane is more than 1 voxel away from the plane of every other
-  /// cut normal to `axis`. Throws std::invalid_argument for an invalid voxel
+  /// more than 1 voxel away from every other cut normal to `axis` that it
+  /// overlaps when both are seen along `axis`. Throws std::invalid_argument for an invalid voxel
   /// or axis.
   bool canCut(VoxelId id, Axis axis) const;
+  /// Why canCut() refuses the cut, or empty if it allows it.
+  std::string cutRefusal(VoxelId id, Axis axis) const;
 
   /// A cut normal to an axis makes its surface voxels visible along it, with
   /// the voxels in line with them up to the mesh's boundary.
@@ -236,6 +238,7 @@ private:
     GridQuadMesh cuts;
     std::vector<Axis> cutAxes;
     std::vector<VoxelMesh::Index> cutPlanes;
+    std::vector<std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>>> cutFootprints;
   };
 
   struct PrimaryStructure {
@@ -267,6 +270,7 @@ private:
   void rebuildPrimaryRegions();
 
   std::vector<VoxelId> cutSurface(VoxelId seed, Axis axis) const;
+  std::set<std::pair<VoxelMesh::Index, VoxelMesh::Index>> footprint(VoxelId seed, Axis axis) const;
   std::vector<Split> createSplitsFromSurface(const std::vector<VoxelId> &surface, Axis axis) const;
   void floodFillEachSideOfSplits(std::vector<Split> &splits, Axis axis,
                                  const std::string &where) const;

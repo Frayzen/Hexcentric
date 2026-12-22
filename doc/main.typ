@@ -28,7 +28,8 @@
   ([`scaledJacobian`], [1], [Minimum over the 8 corners and the center of det(J) / (|J₀| |J₁| |J₂|), with J = d(u, v, w) / d(ξ, η, ζ), in \[−1, 1\] (`1` for a box, `<= 0` when degenerate); but `1` on the boundary: where a face neighbour is empty, outside the grid or in another primary region.]),
   ([`normalizedDistortion`], [1], [$min_"gauss" det(J) dot V_"ref" \/ V_"elem"$, with the same J at the 8 Gauss points, $V_"ref" = 8$ the volume of the reference hexahedron $[-1, 1]^3$ and $V_"elem"$ the hexahedron's volume in parametric space (the integral of $det(J)$): `1` for a parallelepiped, lower where the map is uneven; but `1` on the boundary.]),
   ([`parametricVolume`], [1], [$V_"hex"$: the hexahedron's volume in parametric space (the integral of $det(J)$); they sum to 1 over a primary region.]),
-  ([`cutHeuristic`], [1], [The heuristic: $V_"hex" dot$ (`normalizedDistortion` + `scaledJacobian`) / 2, but 1 on the boundary (@next-cut).]),
+  ([`cutHeuristic`], [1], [The heuristic: $V_"hex" dot$ (`normalizedDistortion` + `scaledJacobian`) / 2, so $V_"hex"$ on the boundary (@next-cut).]),
+  ([`smoothedHeuristic`], [1], [Mean of `cutHeuristic` over the voxel and its face neighbours that have one; the start of the next cut and its cluster use it (@next-cut).]),
 )
 
 #align(center, text(18pt, weight: "bold")[Hexcentric: outputs reference])
@@ -36,6 +37,16 @@
 The steps of the algorithm are in `algorithm.typ`.]
 
 #outline(depth: 2)
+
+= Building
+
+```sh
+cmake -B build -G Ninja && cmake --build build --target hexcentric
+```
+
+- `-DHEXCENTRIC_SMOOTH_INTERFACES=OFF`: skip the smoothing of the interfaces
+  between primary regions (on by default).
+- `-DHEXCENTRIC_BUILD_TESTS=OFF`: do not build the tests (on by default).
 
 = Running
 
@@ -124,7 +135,7 @@ index).
   ([`cell`], [3], [Grid cell (i, j, k).]),
   ([`cutFaces`], [1], [Bit mask of the faces whose link has been cut. Bit `2 * axis + (dir > 0)`, see @sides. Example: `2` (bit 1) = the X+ face is cut.]),
   ([`visibility`], [3], [Per axis: `1` if the voxel is visible along it. A cut normal to an axis makes its cut surface, and every voxel in line with it along that axis up to an empty cell, visible.]),
-  ([`canCut`], [3], [Per axis: `1` if a cut normal to it is allowed here: the voxel has a still-linked neighbour one step along +axis, and is visible along both other axes.]),
+  ([`canCut`], [3], [Per axis: `1` if a cut normal to it is allowed here: the voxel has a still-linked neighbour one step along +axis, is visible along both other axes, and is more than 1 voxel away from every overlapping cut normal to it.]),
   ([`boundaryDistance`], [6], [Filled voxels between this voxel and the boundary, per direction, in the order of @sides.]),
   ([`boundaryDepth`], [1], [Depth along the axes (@depth).]),
   ([`boundaryManhattan`], [1], [Manhattan distance to the nearest boundary (@depth).]),
@@ -257,7 +268,8 @@ the adjacency graph of the primary regions.
 How the next automatic step is chosen (`algorithm.typ`, "Choosing the next
 cut"): the parametric volume times the mean of the normalized distortion and
 the scaled Jacobian (both 1 on the primary regions' boundaries,
-`cutHeuristic`), then a cluster grown from its lowest value until it reaches a
+`cutHeuristic`), averaged with its face neighbours (`smoothedHeuristic`), then
+a cluster grown from its lowest value until it reaches a
 second dual region; its barycenter projected onto the faces the two dual
 regions share (A); per axis, a cut halfway between A and the furthest
 boundary, each tried and undone, keeping the one that leaves the highest
@@ -286,7 +298,7 @@ Points.
 )
 
 #values(
-  ([`role = 0`], [The start: the voxel with the lowest `cutHeuristic`.]),
+  ([`role = 0`], [The start: the voxel with the lowest `smoothedHeuristic`.]),
   ([`role = 1`], [The seed of a cut: the cut goes between it and the next voxel along `axis`, halfway to the furthest boundary. One per axis, X, Y then Z.]),
   ([`role = 2`], [A voxel of the cluster (one point per voxel); the last one is in the second dual region.]),
   ([`role = 3`], [The cluster's barycenter.]),

@@ -264,8 +264,13 @@ std::string writePrimarySkins(const VoxelMeshCutter& cutter, const std::string& 
     const std::string path = prefix + "_primary_skins.pvd";
     writePvd(path, primaries.size(), [&](std::size_t i, const std::string& file) {
         const auto& primary = primaries[i];
-        const IntField side("side", {primary.skinFaces.begin(), primary.skinFaces.end()});
-        const IntField region("region", std::vector<std::int32_t>(primary.skinFaces.size(), asInt(i)));
+        const std::size_t quads = primary.region->boundaries().cellCount();
+        // Sides are missing when the primary regions failed before labelling them.
+        std::vector<std::int32_t> sides(quads, VoxelMeshCutter::Unlabelled);
+        if (primary.skinFaces.size() == quads)
+            sides.assign(primary.skinFaces.begin(), primary.skinFaces.end());
+        const IntField side("side", sides);
+        const IntField region("region", std::vector<std::int32_t>(quads, asInt(i)));
         writeCellMesh(primary.region->boundaries(), file, "kind", {side, region});
     });
     return path;
@@ -306,7 +311,7 @@ void addMetricFields(const CutHeuristic& heuristic, const std::vector<VoxelId>& 
 {
     RealField jacobian("jacobian"), scaledJacobian("scaledJacobian"),
         normalizedDistortion("normalizedDistortion"), parametricVolume("parametricVolume"),
-        cutHeuristic("cutHeuristic");
+        cutHeuristic("cutHeuristic"), smoothedHeuristic("smoothedHeuristic");
     IntField inverted("inverted");
     for (const VoxelId v : voxels)
     {
@@ -316,6 +321,7 @@ void addMetricFields(const CutHeuristic& heuristic, const std::vector<VoxelId>& 
         normalizedDistortion.add(heuristic.normalizedDistortion[v]);
         parametricVolume.add(heuristic.parametricVolume[v]);
         cutHeuristic.add(heuristic.cutHeuristic[v]);
+        smoothedHeuristic.add(heuristic.smoothedHeuristic[v]);
     }
     add(jacobian);
     add(inverted);
@@ -323,6 +329,7 @@ void addMetricFields(const CutHeuristic& heuristic, const std::vector<VoxelId>& 
     add(normalizedDistortion);
     add(parametricVolume);
     add(cutHeuristic);
+    add(smoothedHeuristic);
 }
 
 void addHexFields(const Cubifier& cubifier, const CutHeuristic& heuristic, const Index3& coordinates,

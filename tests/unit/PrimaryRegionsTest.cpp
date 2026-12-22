@@ -129,6 +129,16 @@ TEST(PrimaryRegions, TwoByTwoByTwo)
                 EXPECT_EQ(p[(a + 1) % 3], 3);
                 EXPECT_EQ(p[(a + 2) % 3], 3);
             }
+    // Every path leaves its low node along +axis and enters its high node
+    // along +axis.
+    for (const auto& e : cutter.primaryEdges())
+    {
+        ASSERT_GE(e.path.size(), 2u);
+        Index3 step = Index3::Zero();
+        step[static_cast<int>(e.axis)] = 1;
+        EXPECT_TRUE((mesh.cornerFromIndex(e.path[1]) - mesh.cornerFromIndex(e.path[0]) == step).all());
+        EXPECT_TRUE((mesh.cornerFromIndex(e.path.back()) - mesh.cornerFromIndex(e.path[e.path.size() - 2]) == step).all());
+    }
     for (const auto& p : cutter.primaryRegions())
         EXPECT_EQ(p.region->size(), 27u);
     EXPECT_TRUE(primaryInvariants(cutter));

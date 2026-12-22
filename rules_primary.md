@@ -1,6 +1,6 @@
 To find the corners:
 
-- In order to find the node associated with a dual region R, let c be the corresponding corner of the polycube Q. The corner c is incident to a number of faces in Q that are perpendicular to one of the (signed) principal axes: −X,+X,−Y,+Y,−Z,+Z. Let L(c) be the set of face types of all faces incident to c in Q. Now consider a quadrangle q in R. We can also assign a label among {−X,+X,−Y,+Y,−Z,+Z}. Then, for each vertex v, we can similarly define L(v) as the set of all labels of quadrangles incident to v. We now define the similarity sc(v) of v with respect to c: sc(v) = |L(v)∩L(c)| −|L(v) \ L(c)| The candidate set C(R) simply consists of all vertices v in R that achieve the highest similarity score sc(v) over all vertices in R.
+- In order to find the node associated with a dual region R, let c be the corresponding corner of the polycube Q. The 8 octants around c are either inside Q (filled by a box having R as a corner) or outside. Let O(c) be this pattern of 8 filled/empty octants. Similarly, for each vertex v of R, let O(v) be the pattern of the 8 voxels around v, filled if the voxel belongs to the mesh (to any dual region) and empty otherwise. We now define the similarity sc(v) of v with respect to c as the number of octants on which O(v) and O(c) agree (from 0 to 8). The candidate set C(R) simply consists of all vertices v in R that achieve the highest similarity score sc(v) over all vertices in R.
 - Given a general axis X, we define the loop regions shared by a region R as the set Z_X = {R_i...R_k} of all the region which are accesible by the 2 other axis child or parent adjacency without using an X adjacency. We first compute the smallest interval I such that there exists a vertex v in C(R_i) with x in I for all i in [1, k]. Let m(Z_X) be the midpoint of the interval I. If several equal-size intervals exists, we will prefer the one having m(Z_X) closest from the middle of the bounding box of the region.
 - Now again consider a single loop region R. This loop region must be part of exactly one X-zone Z_x, one Y-zone Z_y, and one Z-zone Z_z. 
 - To choose the vertex v on which to place the corner of R, we simply pick the vertex v ∈ C(R) that is on the boundary surface of the voxel mesh and minimizes the Euclidean distance between p(v) and p* = {m(Z_x), m(Z_y), m(Z_z)}. if none of the voxel are on the surface, the candidate closest  from p* is chosen.
@@ -17,15 +17,16 @@ To find the primary regions:
 
 To smooth out primary region's interfaces:
 - we consider the 4 interface nodes of region A and of region B and we decompose this quad in 2 triangles among the 2 possibilities by chosing the decomposition that minimizes the overall surface. 
-- an interface voxel is assumed "swappable" if the distance from its barycenter to the triangular surface is higher than 1 voxel length.
+- an interface voxel is assumed "swappable" if the distance from its barycenter to the triangular surface is higher than 0.5 voxel length.
 - we swap voxels as long as we have some candidate. after swapping a voxel, we update the queues by adding the potential neighbours of the swapped voxels and we repeat. 
-- [voxel touching a primary node] are never considered candidates.
+Some edge cases:
+    * [voxel touching a primary node] are never considered candidates.
+    * the swap must not connect or separate a region only through an edge (if it leaves a primary region owning exactly two diagonal cells of the four)
 
 To find the edges (or paths):
-
-- between each adjacent nodes, we need to find an edge and ensure that this edge exists in every primary region that uses both of the nodes. therefore, we compute the surface intersection of the primary regions as a quad mesh.
-- the path are computed sequentially starting from the shortest to the longest using the Euclidean distance between the nodes as a proxy.
-- if another path on the node goes in a specific signed direction in the parametric space (X+, X-, Y+, Y-, Z+, Z-), another path cannot exit nor enter the node using this direction (it is reserved for the specified path).
+- between each adjacent nodes, we need to find an edge and ensure that this edge exists in every primary region that uses both of the nodes. therefore, we compute the surface intersection of the primary regions using both of the nodes as a quad mesh.
+- the path are computed sequentially starting with the ones involving internal nodes first and the other ones after. the order of the path tracing is from the shortest to the longest using the Euclidean distance between the nodes as a proxy.
+- if another path on the node goes in a specific signed direction in the parametric space (X+, X-, Y+, Y-, Z+, Z-), another path cannot exit nor enter the node using this direction (it is reserved for the specified path). in other words, both the edge and the corner in the direction of each existing edge are pre-allocated for the specified edges and they are required to start (or end) by the said edge. the edges that do would like to take a direction that doesnt existed are assigned another edge that works for them (i.e. is on the intersection of all primary regions sharing that edge).
 - a path may not reuse a surface corner already taken by another path
 - the path is computed using a shortest path algorithm between the node where each edge has a distance 1 with bonuses acting as "reducers" of the cost.
     * the edges considered "sharp" (the one between quads with disctinct normals) in at least one primary region have a reducer of 0.2

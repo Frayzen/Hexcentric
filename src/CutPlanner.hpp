@@ -26,9 +26,12 @@ struct CutHeuristic {
   PerVoxel<double> normalizedDistortion;
   /// Cubifier::parametricVolumes(): V_hex.
   PerVoxel<double> parametricVolume;
-  /// The heuristic: V_hex * (normalizedDistortion + scaledJacobian) / 2, but
-  /// 1 on the boundary of the primary region.
+  /// The heuristic: V_hex * (normalizedDistortion + scaledJacobian) / 2, so
+  /// V_hex on the boundary.
   PerVoxel<double> cutHeuristic;
+  /// Mean of the cutHeuristic of the voxel and of its face neighbours that
+  /// have one. The start and the cluster use it.
+  PerVoxel<double> smoothedHeuristic;
 };
 
 /// The heuristic of every voxel of `cubifiers`' primary regions. The
@@ -36,13 +39,13 @@ struct CutHeuristic {
 CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
                                  const std::vector<Cubifier> &cubifiers);
 
-/// The next cut: a cluster grown from the lowest cutHeuristic until it
+/// The next cut: a cluster grown from the lowest smoothedHeuristic until it
 /// reaches a second dual region; its barycenter projected onto the plane
 /// separating the two dual regions (A); per axis, a cut halfway between A and
 /// the furthest boundary. The caller tries each allowed one and keeps the
 /// one giving the highest averageScaledJacobian().
 struct CutPlan {
-  /// The voxel with the lowest cutHeuristic (ties: lowest id), or
+  /// The voxel with the lowest smoothedHeuristic (ties: lowest id), or
   /// EMPTY_VOXEL when no voxel has one.
   VoxelId start = EMPTY_VOXEL;
   /// Its primary region and that region's voxel count.
@@ -53,7 +56,7 @@ struct CutPlan {
   const MeshRegion *startDual = nullptr;
   const MeshRegion *otherDual = nullptr;
   /// Face-connected voxels of the primary region grown from `start`, always
-  /// adding the neighbour with the lowest cutHeuristic, up to and
+  /// adding the neighbour with the lowest smoothedHeuristic, up to and
   /// including the first voxel of another dual region (or until the region
   /// is used up). In order.
   std::vector<VoxelId> cluster;
