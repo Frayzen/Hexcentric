@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<VTKFile type="Collection" version="0.1" byte_order="LittleEndian">
+  <Collection>
+    <DataSet timestep="0" part="0" name="K_1" file="B0_hulls/K_1.vtp"/>
+    <DataSet timestep="1" part="0" name="K_2" file="B0_hulls/K_2.vtp"/>
+    <DataSet timestep="2" part="0" name="K_4" file="B0_hulls/K_4.vtp"/>
+    <DataSet timestep="3" part="0" name="K_8" file="B0_hulls/K_8.vtp"/>
+    <DataSet timestep="4" part="0" name="K_16" file="B0_hulls/K_16.vtp"/>
+    <DataSet timestep="5" part="0" name="K_32" file="B0_hulls/K_32.vtp"/>
+    <DataSet timestep="6" part="0" name="K_64" file="B0_hulls/K_64.vtp"/>
+    <DataSet timestep="7" part="0" name="K_128" file="B0_hulls/K_128.vtp"/>
+    <DataSet timestep="8" part="0" name="K_256" file="B0_hulls/K_256.vtp"/>
+  </Collection>
+</VTKFile>

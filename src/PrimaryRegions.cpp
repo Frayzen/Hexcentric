@@ -15,6 +15,7 @@
 #include <set>
 #include <numeric>
 #include <queue>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace {
@@ -199,6 +200,61 @@ void claimNodeVoxels(const VoxelMesh &mesh, const std::vector<Box> &boxes,
     primaryOf[v] = b;
 }
 
+std::vector<std::vector<BoxIndex>> boxesOfDuals(const std::vector<Box> &boxes, std::size_t dualCount) {
+  std::vector<std::vector<BoxIndex>> boxesOf(dualCount);
+  for (BoxIndex b = 0; b < static_cast<BoxIndex>(boxes.size()); ++b)
+    for (const DualIndex d : boxes[b])
+      boxesOf[d].push_back(b);
+  return boxesOf;
+}
+
+/// Whether each of the boxes owns one of the 8 voxels around the corner.
+bool touchesAll(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf, const Index3 &corner,
+                const std::vector<BoxIndex> &boxes) {
+  return std::all_of(boxes.begin(), boxes.end(), [&](BoxIndex b) {
+    for (int k = 0; k < 8; ++k) {
+      const VoxelId v = mesh.voxelAt(corner - Index3(k & 1, (k >> 1) & 1, (k >> 2) & 1));
+      if (v != EMPTY_VOXEL && primaryOf[v] == b)
+        return true;
+    }
+    return false;
+  });
+}
+
+/// The grid corner closest to the node, among the corners of the boxes'
+/// voxels, that touches every one of the boxes.
+Index3 closestCornerTouchingAll(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
+                                const Index3 &node, const std::vector<BoxIndex> &boxes) {
+  double best = std::numeric_limits<double>::infinity();
+  Index3 closest = node;
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v) {
+    if (std::find(boxes.begin(), boxes.end(), primaryOf[v]) == boxes.end())
+      continue;
+    for (int k = 0; k < 8; ++k) {
+      const Index3 corner = mesh.position(v) + Index3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+      const double distance = (corner - node).cast<double>().square().sum();
+      if (distance < best && touchesAll(mesh, primaryOf, corner, boxes)) {
+        best = distance;
+        closest = corner;
+      }
+    }
+  }
+  if (best == std::numeric_limits<double>::infinity())
+    throw PrimaryRegionError("no grid corner touches every primary region of the node at " +
+                             cornerString(node));
+  return closest;
+}
+
+/// A node that does not touch every primary region it is a corner of moves
+/// to the closest grid corner that does.
+void moveNodesOntoInterfaces(const VoxelMesh &mesh, const std::vector<Box> &boxes,
+                             const PerVoxel<std::int32_t> &primaryOf, std::vector<DualInfo> &infos) {
+  const std::vector<std::vector<BoxIndex>> boxesOf = boxesOfDuals(boxes, infos.size());
+  for (std::size_t d = 0; d < infos.size(); ++d)
+    if (!boxesOf[d].empty() && !touchesAll(mesh, primaryOf, infos[d].node, boxesOf[d]))
+      infos[d].node = closestCornerTouchingAll(mesh, primaryOf, infos[d].node, boxesOf[d]);
+}
+
 /// Breadth first from every claimed voxel at once, so that the primary
 /// regions grow evenly.
 void floodUnclaimedVoxels(const VoxelMesh &mesh, PerVoxel<std::int32_t> &primaryOf) {
@@ -228,6 +284,159 @@ std::vector<PrimaryRegion> makePrimaryRegions(const VoxelMesh &mesh, const std::
       primaries[b].duals[corner] = duals[boxes[b][corner]];
   }
   return primaries;
+}
+
+Index3 unitStep(int axis) {
+  Index3 step = Index3::Zero();
+  step[axis] = 1;
+  return step;
+}
+
+// --- Internal edges -------------------------------------------------------------
+
+/// A box edge shared by 4 boxes, from the node of its low dual region to
+/// the node of its high one along `axis`. boxSides[i] = (box, quadrant):
+/// the box lies on the + side of other axis j when bit j of the quadrant
+/// is set.
+struct InternalEdge {
+  DualIndex low = 0, high = 0;
+  int axis = 0;
+  std::vector<std::pair<BoxIndex, int>> boxSides;
+};
+
+std::vector<InternalEdge> findInternalEdges(const std::vector<Box> &boxes) {
+  std::map<std::pair<DualIndex, DualIndex>, InternalEdge> edges;
+  for (BoxIndex b = 0; b < static_cast<BoxIndex>(boxes.size()); ++b)
+    for (int k = 0; k < 12; ++k) {
+      const int axis = VoxelMeshCutter::boxEdgeAxis(k);
+      const int corner = VoxelMeshCutter::boxEdgeCorner(k);
+      InternalEdge &edge = edges[{boxes[b][corner], boxes[b][corner | (1 << axis)]}];
+      edge.low = boxes[b][corner];
+      edge.high = boxes[b][corner | (1 << axis)];
+      edge.axis = axis;
+      edge.boxSides.emplace_back(b, ~corner & 7);
+    }
+  std::vector<InternalEdge> internal;
+  for (auto &[duals, edge] : edges)
+    if (edge.boxSides.size() == 4)
+      internal.push_back(std::move(edge));
+  return internal;
+}
+
+/// Whether the 4 voxels around the grid edge from `low` along `axis` exist.
+bool hasFourVoxels(const VoxelMesh &mesh, const Index3 &low, int axis) {
+  for (const Index3 &cell : VoxelMesh::cellsAroundEdge(low, axisFromIndex(axis)))
+    if (mesh.voxelAt(cell) == EMPTY_VOXEL)
+      return false;
+  return true;
+}
+
+/// Shortest path from `from` to `to` over grid edges with 4 voxels around,
+/// where every second step at least goes along +axis, and the first and
+/// last steps do. Steps along -axis are never taken.
+std::vector<Index3> internalPath(const VoxelMesh &mesh, const Index3 &from, const Index3 &to,
+                                 int axis) {
+  // State: a corner and whether the step into it was off the axis.
+  auto key = [&](const Index3 &c, bool off) { return 2 * mesh.cornerIndex(c) + (off ? 1 : 0); };
+  std::unordered_map<Index, Index> parent;
+  std::queue<std::pair<Index3, bool>> queue;
+  const Index start = key(from, true);
+  parent.emplace(start, start);
+  queue.emplace(from, true);
+  while (!queue.empty()) {
+    const auto [corner, off] = queue.front();
+    queue.pop();
+    if ((corner == to).all() && !off) {
+      std::vector<Index3> path;
+      for (Index k = key(corner, off);; k = parent.at(k)) {
+        path.push_back(mesh.cornerFromIndex(k / 2));
+        if (k == start)
+          break;
+      }
+      std::reverse(path.begin(), path.end());
+      return path;
+    }
+    for (int stepAxis = 0; stepAxis < 3; ++stepAxis)
+      for (const int sign : {1, -1}) {
+        const bool along = stepAxis == axis;
+        if ((along && sign < 0) || (!along && off))
+          continue;
+        const Index3 next = corner + sign * unitStep(stepAxis);
+        if (!mesh.containsCorner(next) || !hasFourVoxels(mesh, sign > 0 ? corner : next, stepAxis))
+          continue;
+        if (parent.emplace(key(next, !along), key(corner, off)).second)
+          queue.emplace(next, !along);
+      }
+  }
+  throw PrimaryRegionError("no internal path between the nodes at " + cornerString(from) +
+                           " and " + cornerString(to));
+}
+
+/// At every step of the path along +axis, the slice of the edge's two dual
+/// regions at that step's layer, plus the 4 voxels around the step's grid
+/// edge whatever their dual region, is split in 4 by that grid edge; each
+/// voxel goes to the box of its quadrant. Returns the voxels set.
+std::vector<VoxelId> fillAlongPath(const VoxelMesh &mesh, const std::vector<MeshRegion *> &duals,
+                                   const InternalEdge &edge, const std::vector<Index3> &path,
+                                   PerVoxel<std::int32_t> &primaryOf) {
+  std::array<BoxIndex, 8> boxOfQuadrant;
+  boxOfQuadrant.fill(noBox);
+  for (const auto &[box, side] : edge.boxSides)
+    boxOfQuadrant[side & ~(1 << edge.axis)] = box;
+  std::vector<VoxelId> filled;
+  for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+    const Index3 &low = path[i];
+    if (!(path[i + 1] - low == unitStep(edge.axis)).all())
+      continue;
+    const auto assign = [&](VoxelId v) {
+      const Index3 &cell = mesh.position(v);
+      int quadrant = 0;
+      for (int other = 0; other < 3; ++other)
+        if (other != edge.axis && cell[other] >= low[other])
+          quadrant |= 1 << other;
+      primaryOf[v] = boxOfQuadrant[quadrant];
+      filled.push_back(v);
+    };
+    for (const DualIndex d : {edge.low, edge.high})
+      for (const VoxelId v : duals[d]->voxels())
+        if (mesh.position(v)[edge.axis] == low[edge.axis])
+          assign(v);
+    for (const Index3 &cell : VoxelMesh::cellsAroundEdge(low, axisFromIndex(edge.axis)))
+      if (const VoxelId v = mesh.voxelAt(cell); v != EMPTY_VOXEL)
+        assign(v);
+  }
+  return filled;
+}
+
+PrimaryEdge asPrimaryEdge(const VoxelMesh &mesh, const std::vector<MeshRegion *> &duals,
+                          const InternalEdge &edge, const std::vector<Index3> &path) {
+  PrimaryEdge primaryEdge;
+  primaryEdge.duals = {duals[edge.low], duals[edge.high]};
+  primaryEdge.axis = axisFromIndex(edge.axis);
+  for (const Index3 &corner : path)
+    primaryEdge.path.push_back(mesh.cornerIndex(corner));
+  for (const auto &[box, side] : edge.boxSides)
+    primaryEdge.primaries.push_back(box);
+  return primaryEdge;
+}
+
+/// Fills around a path between the nodes of every internal edge, adding
+/// the paths to `paths`; returns the voxels set, which smoothing leaves
+/// alone.
+std::unordered_set<VoxelId> fillInternalEdges(const VoxelMesh &mesh, const std::vector<Box> &boxes,
+                                              const std::vector<MeshRegion *> &duals,
+                                              const std::vector<DualInfo> &infos,
+                                              PerVoxel<std::int32_t> &primaryOf,
+                                              std::vector<PrimaryEdge> &paths) {
+  std::unordered_set<VoxelId> filled;
+  for (const InternalEdge &edge : findInternalEdges(boxes)) {
+    const std::vector<Index3> path =
+        internalPath(mesh, infos[edge.low].node, infos[edge.high].node, edge.axis);
+    paths.push_back(asPrimaryEdge(mesh, duals, edge, path));
+    for (const VoxelId v : fillAlongPath(mesh, duals, edge, path, primaryOf))
+      filled.insert(v);
+  }
+  return filled;
 }
 
 // --- Interface smoothing ----------------------------------------------------------
@@ -344,8 +553,9 @@ public:
   static constexpr double minDistance = 1.0;
 
   InterfaceSmoother(const VoxelMesh &mesh, const Interface &interface,
-                    const std::unordered_set<Index> &nodes, PerVoxel<std::int32_t> &primaryOf)
-      : mesh_(mesh), interface_(interface), nodes_(nodes), primaryOf_(primaryOf),
+                    const std::unordered_set<Index> &nodes, const std::unordered_set<VoxelId> &pinned,
+                    PerVoxel<std::int32_t> &primaryOf)
+      : mesh_(mesh), interface_(interface), nodes_(nodes), pinned_(pinned), primaryOf_(primaryOf),
         triangles_(splitQuad(interface.nodes)) {}
 
   void smooth() {
@@ -428,9 +638,10 @@ private:
   }
 
   /// An interface voxel more than minDistance on the wrong side, touching no
-  /// node and changing no junction.
+  /// node, not assigned by an internal edge and changing no junction.
   bool isSwappable(VoxelId v) const {
-    return isInterfaceVoxel(v) && !touchesANode(v) && wrongSideDistance(v) > minDistance &&
+    return isInterfaceVoxel(v) && !touchesANode(v) && !pinned_.count(v) &&
+           wrongSideDistance(v) > minDistance &&
            !changesAJunction(v);
   }
 
@@ -442,18 +653,21 @@ private:
   const VoxelMesh &mesh_;
   const Interface &interface_;
   const std::unordered_set<Index> &nodes_;
+  const std::unordered_set<VoxelId> &pinned_;
   PerVoxel<std::int32_t> &primaryOf_;
   std::array<Triangle, 2> triangles_;
   std::priority_queue<std::pair<double, VoxelId>> queue_; // farthest first
 };
 
 [[maybe_unused]] void smoothInterfaces(const VoxelMesh &mesh, const std::vector<Box> &boxes,
-                                       const std::vector<DualInfo> &infos, PerVoxel<std::int32_t> &primaryOf) {
+                                       const std::vector<DualInfo> &infos,
+                                       const std::unordered_set<VoxelId> &pinned,
+                                       PerVoxel<std::int32_t> &primaryOf) {
   std::unordered_set<Index> nodes;
   for (const DualInfo &info : infos)
     nodes.insert(mesh.cornerIndex(info.node));
   for (const Interface &interface : findInterfaces(boxes, infos))
-    InterfaceSmoother(mesh, interface, nodes, primaryOf).smooth();
+    InterfaceSmoother(mesh, interface, nodes, pinned, primaryOf).smooth();
 }
 
 std::vector<std::vector<VoxelId>> voxelsOfBoxes(const VoxelMesh &mesh, std::size_t boxCount,
@@ -500,11 +714,6 @@ bool onOpenSurface(const VoxelMesh &mesh, const Index3 &corner) {
   return voxelsAround < 8;
 }
 
-Index3 unitStep(int axis) {
-  Index3 step = Index3::Zero();
-  step[axis] = 1;
-  return step;
-}
 
 /// The surface where the primary regions sharing an edge meet, as grid
 /// edges: those on the skin of each of them (each owns some, but not all, of
@@ -712,8 +921,12 @@ void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primary
   };
   std::vector<std::size_t> order(edges.size());
   std::iota(order.begin(), order.end(), 0);
+  // Internal edges (shared by 4 primary regions) first, each group from the
+  // shortest to the longest.
+  auto isBoundary = [&](const PrimaryEdge &edge) { return edge.primaries.size() < 4; };
   std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-    return length(edges[a]) < length(edges[b]);
+    return std::make_pair(isBoundary(edges[a]), length(edges[a])) <
+           std::make_pair(isBoundary(edges[b]), length(edges[b]));
   });
 
   std::vector<SharedSurface> surfaces;
@@ -728,10 +941,16 @@ void traceEdgePaths(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primary
     }
   }
   const std::vector<Directions> directions = nodeDirections(edges, index, infos.size());
+  // Only boundary paths avoid, and take, the corners of the other boundary
+  // paths.
+  const std::unordered_set<Index> none;
   std::unordered_set<Index> taken;
   for (const std::size_t e : order) {
-    traceEdgePath(mesh, surfaces[e], infos, index, taken, reservations, directions, edges[e]);
-    taken.insert(edges[e].path.begin(), edges[e].path.end());
+    const bool boundary = isBoundary(edges[e]);
+    traceEdgePath(mesh, surfaces[e], infos, index, boundary ? taken : none, reservations,
+                  directions, edges[e]);
+    if (boundary)
+      taken.insert(edges[e].path.begin(), edges[e].path.end());
   }
 }
 
@@ -894,9 +1113,12 @@ unsigned vertexOctants(const VoxelMesh &mesh, const Index3 &corner) {
   return octants;
 }
 
-/// sc(v): the number of octants on which O(v) and O(c) agree, 0 to 8.
+/// sc(v): twice the number of octants on which O(v) and O(c) agree, minus
+/// the number of octants filled in O(c) but empty in O(v); -8 to 16.
 int similarity(unsigned vertexOctants, unsigned cornerOctants) {
-  return 8 - static_cast<int>(std::bitset<8>(vertexOctants ^ cornerOctants).count());
+  const int agreeing = 8 - static_cast<int>(std::bitset<8>(vertexOctants ^ cornerOctants).count());
+  const int missing = static_cast<int>(std::bitset<8>(cornerOctants & ~vertexOctants).count());
+  return 2 * agreeing - missing;
 }
 
 /// The corners of the region's voxels, as VoxelMesh::cornerIndex, sorted.
@@ -1121,7 +1343,7 @@ void VoxelMeshCutter::computePrimaryRegions() {
   const std::vector<MeshRegion *> duals = dualRegions();
   const DualIndexMap index = dualIndexMap(duals);
   const DualLayout layout = layOutDuals(mesh_, dual_.regionOf, duals);
-  const std::vector<DualInfo> &infos = layout.infos;
+  std::vector<DualInfo> infos = layout.infos;
   const std::vector<Box> &boxes = layout.boxes;
   const std::vector<CornerClaims> claims = claimCorners(boxes, duals.size());
 
@@ -1138,9 +1360,14 @@ void VoxelMeshCutter::computePrimaryRegions() {
     result.unclaimedVoxels = static_cast<std::size_t>(
         std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));
     floodUnclaimedVoxels(mesh_, result.primaryOf);
+    [[maybe_unused]] const std::unordered_set<VoxelId> aroundInternalEdges =
+        fillInternalEdges(mesh_, boxes, duals, infos, result.primaryOf, result.internalPaths);
 #ifndef HEXCENTRIC_NO_SMOOTHING
-    smoothInterfaces(mesh_, boxes, infos, result.primaryOf);
+    smoothInterfaces(mesh_, boxes, infos, aroundInternalEdges, result.primaryOf);
 #endif
+    moveNodesOntoInterfaces(mesh_, boxes, result.primaryOf, infos);
+    for (std::size_t d = 0; d < duals.size(); ++d)
+      result.nodes[duals[d]] = infos[d].node;
     std::vector<std::vector<VoxelId>> boxVoxels =
         voxelsOfBoxes(mesh_, boxes.size(), result.primaryOf);
 

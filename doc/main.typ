@@ -26,7 +26,7 @@
   ([`jacobian`], [1], [det(d(u, v, w) / dx) at the center, times the voxel volume.]),
   ([`inverted`], [1], [`1` if `jacobian <= 0`.]),
   ([`scaledJacobian`], [1], [Minimum over the 8 corners and the center of det(J) / (|J₀| |J₁| |J₂|), with J = d(u, v, w) / d(ξ, η, ζ), in \[−1, 1\] (`1` for a box, `<= 0` when degenerate); but `1` on the boundary: where a face neighbour is empty, outside the grid or in another primary region.]),
-  ([`normalizedDistortion`], [1], [$min_"gauss" det(J) dot V_"ref" \/ V_"elem"$, with the same J at the 8 Gauss points, $V_"ref" = 8$ the volume of the reference hexahedron $[-1, 1]^3$ and $V_"elem"$ the hexahedron's volume in parametric space (the integral of $det(J)$): `1` for a parallelepiped, lower where the map is uneven; but `1` on the boundary.]),
+  ([`normalizedDistortion`], [1], [$min_"gauss" det(J) dot V_"ref" \/ V_"elem"$, with the same J at the 8 Gauss points, $V_"ref" = 8$ the volume of the reference hexahedron $[-1, 1]^3$ and $V_"elem"$ the hexahedron's volume in parametric space (the integral of $det(J)$): then mapped to $[0, 1]$ over the whole mesh: (value − min) / (max − min); but `1` on the boundary.]),
   ([`parametricVolume`], [1], [$V_"hex"$: the hexahedron's volume in parametric space (the integral of $det(J)$); they sum to 1 over a primary region.]),
   ([`cutHeuristic`], [1], [The heuristic: $V_"hex" dot$ (`normalizedDistortion` + `scaledJacobian`) / 2, so $V_"hex"$ on the boundary (@next-cut).]),
   ([`smoothedHeuristic`], [1], [Mean of `cutHeuristic` over the voxel and its face neighbours that have one; the start of the next cut and its cluster use it (@next-cut).]),
@@ -206,15 +206,18 @@ One point per dual region, at its node.
 
 = Edges: `_edges.vtu`
 
-One polyline per primary edge, along grid edges from one node to another.
+One polyline per primary edge, along grid edges from one node to another,
+then one per internal path (the path between the nodes of an edge shared by
+4 boxes, filled around before smoothing).
 
 #fields(
-  ([`edge`], [1], [Edge index.]),
+  ([`edge`], [1], [Edge index; for an internal path, the primary edge with the same dual regions, or -1.]),
   ([`axis`], [1], [Axis of the box edge.]),
   ([`dual0`], [1], [Dual region at its start.]),
   ([`dual1`], [1], [Dual region at its end, child of `dual0` along `axis`.]),
   ([`length`], [1], [Grid steps.]),
   ([`primaries`], [1], [Primary regions sharing the edge: 1 on the mesh's surface, up to 4 inside.]),
+  ([`kind`], [1], [`0` edge path, `1` internal path.]),
 )
 
 = Skins: `_primary_skins.pvd`
@@ -273,7 +276,10 @@ a cluster grown from its lowest value until it reaches a
 second dual region; its barycenter projected onto the faces the two dual
 regions share (A); per axis, a cut halfway between A and the furthest
 boundary, each tried and undone, keeping the one that leaves the highest
-average scaled Jacobian.
+average scaled Jacobian (a cut that fails building is invalid). After any
+cut, a dual region left with neither a child nor a parent along an axis is cut
+in the middle normal to that axis; if a build fails anywhere, the tried cut
+is invalid and skipped.
 
 == `_heuristic.vtu`
 

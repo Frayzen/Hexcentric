@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cassert>
 #include <cctype>
+#include <limits>
 #include <numeric>
 #include <utility>
 
@@ -334,9 +335,68 @@ void VoxelMeshCutter::restore(Snapshot &snapshot) {
   primaryRegionError_ = std::move(snapshot.primaryError);
 }
 
+/// Axis along which `dual` has neither a child nor a parent, or -1.
+int VoxelMeshCutter::loneAxis(const MeshRegion &dual) const {
+  unsigned adjacent = 0;
+  for (const VoxelId v : dual.voxels())
+    for (int axis = 0; axis < 3; ++axis)
+      for (const int dir : {-1, +1}) {
+        const VoxelId n = mesh_.neighbour(v, axisFromIndex(axis), dir);
+        if (n != EMPTY_VOXEL && dual_.regionOf[n] != &dual)
+          adjacent |= 1u << axis;
+      }
+  for (int axis = 0; axis < 3; ++axis)
+    if (!(adjacent & (1u << axis)))
+      return axis;
+  return -1;
+}
+
+/// Seed of a cut normal to `axis` through the middle of `dual`: of its
+/// voxels just below the middle plane and linked to a +axis voxel of
+/// `dual`, the closest to the middle of its bounding box. EMPTY_VOXEL if none.
+VoxelId VoxelMeshCutter::middleSeed(const MeshRegion &dual, int axis) const {
+  const auto [lo, hi] = mesh_.bounds(dual.voxels());
+  const VoxelMesh::Index plane = (lo[axis] + hi[axis]) / 2;
+  const Eigen::Vector3d middle = 0.5 * (lo + hi).cast<double>().matrix();
+  VoxelId best = EMPTY_VOXEL;
+  double bestDistance = std::numeric_limits<double>::infinity();
+  for (const VoxelId v : dual.voxels()) {
+    const Index3 &cell = mesh_.position(v);
+    if (cell[axis] != plane - 1 || !isLinked(v, axisFromIndex(axis), +1) ||
+        dual_.regionOf[mesh_.neighbour(v, axisFromIndex(axis), +1)] != &dual)
+      continue;
+    const double distance =
+        (cell.cast<double>().matrix() + Eigen::Vector3d::Constant(0.5) - middle).squaredNorm();
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = v;
+    }
+  }
+  return best;
+}
+
+void VoxelMeshCutter::splitLoneRegions() {
+  for (bool split = true; split;) {
+    split = false;
+    for (const MeshRegion *dual : dualRegions()) {
+      const int axis = loneAxis(*dual);
+      if (axis < 0)
+        continue;
+      const VoxelId seed = middleSeed(*dual, axis);
+      if (seed == EMPTY_VOXEL)
+        throw CutError(std::string("a dual region with no neighbour along ") +
+                       axisName(axisFromIndex(axis)) + " is too thin to split in the middle");
+      cut(seed, axisFromIndex(axis));
+      split = true;
+      break;
+    }
+  }
+}
+
 void VoxelMeshCutter::cutAndCheck(const std::vector<PlannedCut> &cuts) {
   for (const PlannedCut &planned : cuts)
     cut(planned.seed, planned.axis);
+  splitLoneRegions();
   const std::string why = dualStructureError();
   if (!why.empty())
     throw NoPrimaryRegionError(toUpper("no primary region can be built after the cut(s): " + why));

@@ -193,6 +193,20 @@ CutPlan::AxisCut halfwayCut(const VoxelMeshCutter &cutter, const SharedFace &fac
   return best;
 }
 
+/// Maps the values to [0, 1]: (value - min) / (max - min), or 1 if all are equal.
+void normalizeMinMax(PerVoxel<double> &values) {
+  double low = std::numeric_limits<double>::infinity();
+  double high = -std::numeric_limits<double>::infinity();
+  for (const double value : values)
+    if (!std::isnan(value)) {
+      low = std::min(low, value);
+      high = std::max(high, value);
+    }
+  for (double &value : values)
+    if (!std::isnan(value))
+      value = high > low ? (value - low) / (high - low) : 1.0;
+}
+
 } // namespace
 
 CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
@@ -215,6 +229,7 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
       heuristic.normalizedDistortion[v] = cubifier.hexDistortions()[hex];
       heuristic.parametricVolume[v] = cubifier.parametricVolumes()[hex];
     }
+  normalizeMinMax(heuristic.normalizedDistortion);
 
   for (VoxelId v = 0; v < mesh.voxelCount(); ++v) {
     if (std::isnan(heuristic.scaledJacobian[v]))

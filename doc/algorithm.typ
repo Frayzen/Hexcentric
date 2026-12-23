@@ -129,9 +129,16 @@ around them.
 `cutValid` applies one or more cuts as a transaction. If a cut fails
 (`CutError`), or no primary region can be built from the result, *every* cut
 of the call is undone (dual regions, links, visibility, cut surfaces and
-primary regions are exactly as before) and the error is thrown. The second
+primary regions are exactly as before) and the error is thrown. After the
+cuts of the call, while a dual region has neither a child nor a parent along
+an axis, it is cut in the middle normal to that axis
+(`splitLoneRegions`): the seed is, of its voxels just below the middle plane
+of its bounding box and linked to a voxel of the region above, the closest
+to the box's middle. A region too thin for one is a `CutError`. These cuts
+belong to the call's transaction. The second
 case is `NoPrimaryRegionError`, with an all-capitals message: it is not a
-`CutError`, so the automatic loop does not try another axis, and the run stops.
+`CutError`; the automatic loop skips the axis tried (like any error while
+trying it), any other caller stops.
 The first cut needs its 3 cuts in one call: one cut alone closes no box.
 Automatic cuts are validated one at a time.
 
@@ -181,9 +188,10 @@ Nodes are placed once the boxes are known (below):
 + *Vertex pattern* $O(v)$: for every corner $v$ of the region's voxels, which
   of the 8 voxels around $v$ belong to the mesh (to any dual region; cells
   outside the grid are empty).
-+ *Similarity*: $s_c (v)$, the number of octants on which $O(v)$ and $O(c)$
-  agree (0 to 8). Unlike face labels, it tells a concave corner from a
-  convex one with the same faces (a lone voxel's tip from a valley).
++ *Similarity*: $s_c (v) = 2 dot a - m$, with $a$ the number of octants on
+  which $O(v)$ and $O(c)$ agree (0 to 8) and $m$ the number of octants
+  filled in $O(c)$ but empty in $O(v)$. A missing filled octant thus costs
+  3, an extra filled one 2.
 + *Candidates* $C(R)$: the vertices with the highest similarity.
 + *Zones*: along an axis $a$, the regions joined by box edges along the two
   other axes share their polycube coordinate on $a$: they form a zone $Z_a$
@@ -246,6 +254,28 @@ breadth first over face neighbours, from all claimed voxels at once (in voxel
 order), so that every primary region grows evenly. Only voxels no primary
 region can reach (a separate part of the mesh) stay in none.
 
+== Internal edges
+#code("src/PrimaryRegions.cpp: fillInternalEdges, internalPath, fillAlongPath")
+
+After flooding, for every box edge shared by 4 boxes (an internal edge,
+from the node of its low dual region to the node of its high one along its
+axis $a$):
+
++ *Path*: a shortest path over grid edges with 4 voxels around (each step
+  costs 1), in which every second step at least goes along $+a$, and the first and
+  last steps do. Steps along $-a$ are never taken. With no such path, the
+  primary regions fail.
++ *Fill*: at every step along $+a$, the slice of the edge's two dual regions
+  at that step's layer (the voxels whose coordinate along $a$ is the step's)
+  is split in 4 "flat octants" by the step's grid edge; each voxel of the
+  slice goes to the box of its quadrant, whatever flooding gave it. The 4
+  voxels around the step's grid edge are assigned the same way whatever their
+  dual region. Where
+  slices of several internal edges overlap, the last edge filled wins.
+
+These voxels are never swapped by the smoothing. The paths are exported in
+`_edges.vtu` with `kind` 1.
+
 == Interface smoothing
 #code("src/PrimaryRegions.cpp: smoothInterfaces, InterfaceSmoother")
 
@@ -265,7 +295,8 @@ along an axis $a$):
   side by that much.
 + *Swappable*: an interface voxel (a voxel of $A$ with a face neighbour in
   $B$, or the other way round) more than 1 voxel length on the wrong side.
-  A voxel touching a node (one of its 8 corners) never is, nor one whose swap
+  A voxel touching a node (one of its 8 corners) or assigned by an internal
+  edge never is, nor one whose swap
   would change a *junction*: the set of primary regions around one of its 12
   grid edges changes, and 3 or more meet there before or after the swap. The
   lines where 3 or 4 regions meet stay where they are, continuous and with no
@@ -278,7 +309,12 @@ along an axis $a$):
 
 == Nodes
 
-The nodes computed with the dual information (above).
+The nodes computed with the dual information (above), then moved onto the
+primary regions' interfaces once the smoothing is done: a node must touch
+(own one of its 8 voxels around) every primary region it is a corner of. A
+node that does not moves to the closest grid corner that does, searched
+among the corners of those regions' voxels (ties: lowest voxel first). If
+there is none, the primary regions fail.
 
 == Edge paths
 
@@ -297,16 +333,20 @@ The nodes computed with the dual information (above).
   of at least one primary region sharing the edge, the quads at the grid edge
   have distinct normals, i.e. the region does not own exactly 2 side by side
   voxels of the 4 around it.
-+ *Order*: the edges are traced from the shortest to the longest, by the
-  Euclidean distance between their nodes (ties: creation order).
-+ *No reuse*: a path goes through no grid corner of a path traced before it,
-  but its own two nodes.
++ *Order*: the internal edges (shared by 4 primary regions) are traced
+  first, then the boundary ones; each group from the shortest to the
+  longest, by the Euclidean distance between their nodes (ties: creation
+  order).
++ *No reuse*: a boundary path goes through no grid corner of a boundary
+  path traced before it, but its own two nodes. Internal paths are not
+  restricted by, and do not restrict, other paths' corners.
 + *Pre-allocated steps*: at a node, each edge goes in a signed parametric
   direction ($+a$ at its lower node, $-a$ at its upper node, $a$ its axis).
   If the grid step from the node in that direction is on the edge's shared
   surface, it and the grid corner it reaches are pre-allocated for that edge:
   its path starts (ends) by that step, and no other path goes through that
-  corner (error if it is already taken or pre-allocated for another edge).
+  corner (error if it is pre-allocated for another edge, or, for a boundary
+  path, already taken by another boundary path).
   Otherwise the path starts (ends) by any step on the shared surface in a
   direction of none of the node's edges. All the edges count, traced yet or
   not.
@@ -384,7 +424,8 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
   $J = partial (u, v, w) \/ partial (xi, eta, zeta)$. Voxels without one (no
   primary region, or a failed Cubifier) take no part.
 + *Normalized distortion*: $min_"gauss" det(J) dot 8 \/ V_"hex"$, $V_"hex"$
-  the hexahedron's volume in parametric space.
+  the hexahedron's volume in parametric space, then mapped to $[0, 1]$ over
+  the whole mesh: $(d - min) \/ (max - min)$ (1 if all are equal).
 + *Boundary set to 1*: a voxel with a face neighbour that is empty, outside
   the grid or in another primary region gets 1 for both (exported as
   `scaledJacobian` and `normalizedDistortion`). There the skin's staircases
@@ -421,15 +462,16 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
 + *Allowed*: a cut whose seed fails `canCut` (it does not see a cut of each
   other axis, @allowed) is not tried.
 + *Choice*: each axis's cut is tried in turn (`VoxelMeshCutter::tryCuts`):
-  the cut is made, the primary regions and their parametrizations are
+  the cut is made, with the middle cuts of the dual regions it leaves with no
+  neighbour along an axis (@valid), the primary regions and their parametrizations are
   rebuilt, the *average scaled Jacobian* is taken, then the cut is undone.
   The average is the mean of the exported `scaledJacobian` (1 on the
   primary regions' boundaries) over every voxel with a hexahedron. The cut
   giving the highest average is kept (ties: first in X, Y, Z order) and made
-  with `cutValid`. A cut that does not work (`CutError`) takes no part. A
-  cut after which no primary region can be built (`NoPrimaryRegionError`),
-  or any other error, stops the run at once: the failure outputs write the
-  state with that cut applied in `fail/`. If no axis works: stop.
+  with `cutValid`. A cut whose build fails anywhere (its middle cuts
+  included) is invalid and skipped: one that does not work (`CutError`,
+  printed `REJECTED`) or any other error while trying it (no primary region,
+  parametrization..., printed `INVALID`). If no axis works: stop.
 + *End*: the run prints the average scaled Jacobian of the final primary
   regions as `AVERAGE SCALED JACOBIAN : <value>`.
 

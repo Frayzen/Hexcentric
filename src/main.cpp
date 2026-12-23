@@ -132,15 +132,23 @@ void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heur
   }
 }
 
-/// The average scaled Jacobian (CutPlanner's averageScaledJacobian) the
-/// primary regions would have after `cut`; the cutter is left unchanged.
-/// Throws like VoxelMeshCutter::cutValid if the cut does not work.
-double averageScaledJacobianAfter(VoxelMeshCutter &cutter, const VoxelMeshCutter::PlannedCut &cut) {
+struct Trial {
   double average = 0.0;
+  int addedCuts = 0;
+};
+
+/// The average scaled Jacobian (CutPlanner's averageScaledJacobian) the
+/// primary regions would have after `cut`, and the cuts added in the middle
+/// of dual regions left without neighbour along an axis; the cutter is left
+/// unchanged. Throws like VoxelMeshCutter::cutValid if the cut does not work.
+Trial tryCut(VoxelMeshCutter &cutter, const VoxelMeshCutter::PlannedCut &cut) {
+  Trial trial;
+  const int before = cutter.cutCount();
   cutter.tryCuts({cut}, [&] {
-    average = averageScaledJacobian(computeCutHeuristic(cutter, cubify(cutter, false)));
+    trial.average = averageScaledJacobian(computeCutHeuristic(cutter, cubify(cutter, false)));
+    trial.addedCuts = cutter.cutCount() - before - 1;
   });
-  return average;
+  return trial;
 }
 
 /// Plans and makes the next cut, validated. Returns false when no cut could
@@ -160,9 +168,8 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
     return false;
   }
   // Each axis is tried and undone; the one leaving the highest average scaled
-  // Jacobian is kept. `attempt` is the cut being tried, for the failure
-  // outputs: any error but a CutError (including NoPrimaryRegionError) stops
-  // the run there.
+  // Jacobian is kept. A cut whose build fails anywhere (any error while
+  // trying it) is invalid and skipped.
   std::optional<VoxelMeshCutter::PlannedCut> best;
   double bestAverage = 0.0;
   for (const CutPlan::AxisCut &axisCut : plan.cuts) {
@@ -177,14 +184,19 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
     }
     attempt = {cut};
     try {
-      const double average = averageScaledJacobianAfter(cutter, cut);
-      std::cout << "average scaled Jacobian " << average << "\n";
+      const auto [average, addedCuts] = tryCut(cutter, cut);
+      std::cout << "average scaled Jacobian " << average;
+      if (addedCuts > 0)
+        std::cout << " (" << addedCuts << " middle cut(s) added)";
+      std::cout << "\n";
       if (!std::isnan(average) && (!best || average > bestAverage)) {
         best = cut;
         bestAverage = average;
       }
     } catch (const CutError &e) {
       std::cout << "REJECTED, " << e.what() << "\n";
+    } catch (const std::exception &e) {
+      std::cout << "INVALID, " << e.what() << "\n";
     }
   }
   if (best) {

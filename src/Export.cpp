@@ -241,20 +241,34 @@ Polyline edgePolyline(const VoxelMesh& mesh, const VoxelMeshCutter::PrimaryEdge&
 
 std::string writeEdges(const VoxelMeshCutter& cutter, const DualTable& table, const std::string& prefix)
 {
-    std::vector<Polyline> lines;
-    IntField index("edge"), axis("axis"), dual0("dual0"), dual1("dual1"), length("length"), primaries("primaries");
-    for (std::size_t e = 0; e < cutter.primaryEdges().size(); ++e)
+    enum Kind : std::int32_t
     {
-        const auto& edge = cutter.primaryEdges()[e];
+        EdgePath = 0,
+        InternalPath = 1
+    };
+    std::vector<Polyline> lines;
+    IntField index("edge"), axis("axis"), dual0("dual0"), dual1("dual1"), length("length"), primaries("primaries"),
+        kind("kind");
+    const auto add = [&](const VoxelMeshCutter::PrimaryEdge& edge, std::int32_t edgeIndex, Kind edgeKind) {
         lines.push_back(edgePolyline(cutter.mesh(), edge));
-        index.add(asInt(e));
+        index.add(edgeIndex);
         axis.add(axisIndex(edge.axis));
         dual0.add(table.indexOf.at(edge.duals[0]));
         dual1.add(table.indexOf.at(edge.duals[1]));
         length.add(asInt(edge.path.size()) - 1);
         primaries.add(asInt(edge.primaries.size()));
+        kind.add(edgeKind);
+    };
+    const auto& edges = cutter.primaryEdges();
+    for (std::size_t e = 0; e < edges.size(); ++e)
+        add(edges[e], asInt(e), EdgePath);
+    for (const auto& path : cutter.internalPaths())
+    {
+        const auto same = std::find_if(edges.begin(), edges.end(),
+                                       [&](const auto& edge) { return edge.duals == path.duals; });
+        add(path, same == edges.end() ? -1 : asInt(same - edges.begin()), InternalPath);
     }
-    writePolylines(lines, prefix + "_edges.vtu", {index, axis, dual0, dual1, length, primaries});
+    writePolylines(lines, prefix + "_edges.vtu", {index, axis, dual0, dual1, length, primaries, kind});
     return prefix + "_edges.vtu";
 }
 

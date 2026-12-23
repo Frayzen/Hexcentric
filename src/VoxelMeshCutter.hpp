@@ -23,8 +23,8 @@ struct CutError : std::runtime_error {
 
 /// Cuts after which no primary region can be built (see
 /// VoxelMeshCutter::dualStructureError). Thrown by cutValid() after undoing
-/// the cuts. Not a CutError: trying another cut is not the answer, the run
-/// must stop.
+/// the cuts. Not a CutError: an automatic step skips the axis tried (like
+/// any error while trying it), any other caller stops.
 struct NoPrimaryRegionError : std::logic_error {
   using std::logic_error::logic_error;
 };
@@ -133,9 +133,11 @@ public:
   /// stays connected around the cut. Does not check the dual structure.
   void cut(VoxelId seed, Axis axis);
 
-  /// Applies `cuts` as one transaction: if a cut fails (CutError) or no
-  /// primary region can be built from the result (NoPrimaryRegionError, an
-  /// all-capitals message), every cut is undone and the error thrown.
+  /// Applies `cuts` as one transaction, then cuts in the middle every dual
+  /// region left with neither a child nor a parent along an axis (normal to
+  /// that axis): if a cut fails (CutError) or no primary region can be built
+  /// from the result (NoPrimaryRegionError, an all-capitals message), every
+  /// cut is undone and the error thrown.
   void cutValid(const std::vector<PlannedCut> &cuts);
   void cutValid(VoxelId seed, Axis axis) { cutValid({PlannedCut{seed, axis}}); }
 
@@ -214,6 +216,9 @@ public:
 
   const std::vector<PrimaryRegion> &primaryRegions() const { return primary_.regions; }
   const std::vector<PrimaryEdge> &primaryEdges() const { return primary_.edges; }
+  /// The paths filled around between the nodes of each edge shared by 4
+  /// boxes, before smoothing.
+  const std::vector<PrimaryEdge> &internalPaths() const { return primary_.internalPaths; }
 
   /// Node of dual region `dual`. Throws std::invalid_argument if it has none.
   const Index3 &node(const MeshRegion &dual) const;
@@ -244,6 +249,7 @@ private:
   struct PrimaryStructure {
     std::vector<PrimaryRegion> regions;
     std::vector<PrimaryEdge> edges;
+    std::vector<PrimaryEdge> internalPaths;
     PerVoxel<std::int32_t> primaryOf;
     PerVoxel<std::int32_t> claimedPrimaryOf;
     std::unordered_map<const MeshRegion *, Index3> nodes;
@@ -264,9 +270,14 @@ private:
   };
   Snapshot takeSnapshot();
   void restore(Snapshot &snapshot);
-  /// Applies `cuts`, then throws NoPrimaryRegionError if the dual structure
-  /// is not valid (no undo).
+  /// Applies `cuts` and splitLoneRegions(), then throws NoPrimaryRegionError
+  /// if the dual structure is not valid (no undo).
   void cutAndCheck(const std::vector<PlannedCut> &cuts);
+  /// While a dual region has neither a child nor a parent along an axis,
+  /// cuts it in the middle normal to that axis. Throws CutError if it cannot.
+  void splitLoneRegions();
+  int loneAxis(const MeshRegion &dual) const;
+  VoxelId middleSeed(const MeshRegion &dual, int axis) const;
   void rebuildPrimaryRegions();
 
   std::vector<VoxelId> cutSurface(VoxelId seed, Axis axis) const;
