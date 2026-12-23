@@ -12,6 +12,8 @@ endif()
 
 option(HEXCENTRIC_BUILD_TESTS "Build the test suite (needs GoogleTest)" ON)
 option(HEXCENTRIC_SMOOTH_INTERFACES "Smooth the interfaces between primary regions" ON)
+option(HEXCENTRIC_SKIP_FAILED_CUTS
+  "Skip a tried cut whose build fails as invalid; OFF: stop and write the failed state in fail/" ON)
 
 # Dependencies
 find_package(Eigen3 REQUIRED NO_MODULE)
@@ -55,6 +57,9 @@ target_link_libraries(hexcentric_core PUBLIC
 
 add_executable(hexcentric src/main.cpp)
 target_link_libraries(hexcentric PRIVATE hexcentric_core)
+if(NOT HEXCENTRIC_SKIP_FAILED_CUTS)
+  target_compile_definitions(hexcentric PRIVATE HEXCENTRIC_STOP_ON_FAILED_CUT)
+endif()
 
 # Registers VTK's object factories (e.g. the OpenGL backend) in each target.
 vtk_module_autoinit(

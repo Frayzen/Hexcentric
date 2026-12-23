@@ -15,6 +15,7 @@ To find the primary regions:
     * if it has 1, the octant is extended in the direction of the missing axis 
     * if it has 2, it fills the whole region group in the direction of those axis
     * if it has 3, it fills the whole region
+- the voxels claimed by a primary region (its octants, extended, plus the voxels around its internal nodes) must be connected (face adjacency). if they are not, only the largest connected part is kept; the voxels of the other parts are left unassigned and distributed by the flooding like any other missing voxel.
 - a flooding algorithm is used in order to distribute the missing voxels. this algorithm ensures that every primary region grows evenly in a balanced way.
 - then, we compute a shortest path between the internal nodes (the nodes sharing 4 primary regions). the path has to go in the parametric edge direction every second step and must start and end using that direction from both nodes. the path can only use the edges that are adjacent to 4 voxels. then, for every edge going in the parametric edge direction, we assign to surrounding "flat" octants (the dual slice divided in 4 by the edge) the associated octants primary region on each corner. the voxels adjacent to the edge are required to be assigned regardless of their dual region. 
 please export those path in the edges with a specific tag.
@@ -27,7 +28,7 @@ Some edge cases:
     * around each internal node (nodes with having a child and a parent for each axis), the voxel in each box's octant belongs to that box's primary region, even if it is in another dual region. These voxels are set before flooding and are never swapped. If two nodes claim the same voxel for different primary regions, it is an error.
     * [voxels a primary node] are never considered candidates.
     * [voxels assigned by an internal edge] are never considered candidates.
-    * a swap is forbidden if it changes the set of primary regions around one of its grid edges where 3 or more primary regions meet, before or after the swap (it must not break a junction line nor create a new one).
+    * swap is forbidden if, after it, two voxels of the same primary region touch only along a grid edge (the 2 other voxels around that edge belong to other primary regions or are empty).
 
 Then, we have to move the nodes that are not on the interface of their primary region to the closest node that is.
 
@@ -45,3 +46,7 @@ To find the faces:
 - the faces can be found by flood filling each boundary surfaces of each primary regions without crossing the edges.
 - each edge is associated with an axis the direction of adjacency of the two underlying nodes). the normal to the face is associated with the edge's axis that is not surrounding the face (i.e is missing).
 - the direction of the normal of the face can be deduced from the connectivity of the edges 
+- two boundary quads are neighbours only if:
+    * they share an edge
+    * they do not have opposite signed normal.
+    * if they have different unsigned normal and share the same voxel, the diagonal voxel needs to be empty or belong to a different primary region. 

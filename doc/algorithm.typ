@@ -246,10 +246,19 @@ $"node" - k$ bitwise) goes to that box, even if it is in another dual region:
 every primary region touches its internal nodes. These voxels touch a node, so
 smoothing never swaps them. Two boxes claiming the same voxel: error.
 
+== Connected claims
+
+The voxels claimed by each box (its extended octants and the voxels around
+its nodes) must be face-connected: only their largest connected part is kept
+(`keepLargestClaimedParts`), the voxels of the other parts are claimed by no
+box and flooded with the rest. A protrusion cut by a node's plane, attached
+to its box only through another box, thus goes to the box around it.
+
 == Leftovers: flooding
 
 The pieces still claimed by no box (a combination of sides no box has along
-the planes used, or a whole dual region that is a corner of no box) are flooded from the claimed voxels,
+the planes used, a whole dual region that is a corner of no box, or a part
+cut off from its box's claims) are flooded from the claimed voxels,
 breadth first over face neighbours, from all claimed voxels at once (in voxel
 order), so that every primary region grows evenly. Only voxels no primary
 region can reach (a separate part of the mesh) stay in none.
@@ -296,12 +305,10 @@ along an axis $a$):
 + *Swappable*: an interface voxel (a voxel of $A$ with a face neighbour in
   $B$, or the other way round) more than 1 voxel length on the wrong side.
   A voxel touching a node (one of its 8 corners) or assigned by an internal
-  edge never is, nor one whose swap
-  would change a *junction*: the set of primary regions around one of its 12
-  grid edges changes, and 3 or more meet there before or after the swap. The
-  lines where 3 or 4 regions meet stay where they are, continuous and with no
-  new ones, so the paths of inner box edges can follow them and the skins
-  split into clean faces.
+  edge never is, nor one whose swap would leave two voxels of a primary
+  region touching only along one of its 12 grid edges (the 2 other voxels
+  around it in other primary regions or empty). Such a pinch would let a
+  skin face leak into the next one past the edge path.
 + *Swaps*: swappable voxels are queued, farthest first, and each one taken
   (skipping entries no longer swappable) joins the other region; its face
   neighbours are queued again if swappable. It stops when the queue is
@@ -356,7 +363,13 @@ there is none, the primary regions fail.
 
 Each primary region's skin (its boundary quads, see `MeshRegionBoundaries`) is
 split into patches by its 12 edge paths: a flood over skin quads sharing an
-edge, never crossing a grid edge of a path. Each box edge has the axis along
+edge, never crossing a grid edge of a path. Two skin quads sharing a grid
+edge are neighbours unless their normals are opposite, or they are two faces
+of one voxel whose diagonal voxel around the edge is in the primary region
+too (`QuadMeshAdjacency`). Where two voxels of the region touch only along a
+grid edge, the flood thus goes around each of the 2 other cells (interface
+quads with interface quads, surface with surface), never around a voxel's
+corner from one to the other. Each box edge has the axis along
 which its two nodes are adjacent. A patch's normal is along the one axis
 missing among the axes of the edges bordering it, towards the end of the box
 (low or high along that axis) all of those edges are on.
@@ -471,7 +484,10 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
   with `cutValid`. A cut whose build fails anywhere (its middle cuts
   included) is invalid and skipped: one that does not work (`CutError`,
   printed `REJECTED`) or any other error while trying it (no primary region,
-  parametrization..., printed `INVALID`). If no axis works: stop.
+  parametrization..., printed `INVALID`). With the CMake option
+  `HEXCENTRIC_SKIP_FAILED_CUTS=OFF`, such an other error stops the run
+  instead: the failure outputs write the state with that cut applied in
+  `fail/`. If no axis works: stop.
 + *End*: the run prints the average scaled Jacobian of the final primary
   regions as `AVERAGE SCALED JACOBIAN : <value>`.
 

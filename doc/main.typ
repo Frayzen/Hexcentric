@@ -46,6 +46,9 @@ cmake -B build -G Ninja && cmake --build build --target hexcentric
 
 - `-DHEXCENTRIC_SMOOTH_INTERFACES=OFF`: skip the smoothing of the interfaces
   between primary regions (on by default).
+- `-DHEXCENTRIC_SKIP_FAILED_CUTS=OFF`: a tried cut whose build fails stops the
+  run and writes the failed state in `fail/`, instead of being skipped as
+  invalid (skipped by default).
 - `-DHEXCENTRIC_BUILD_TESTS=OFF`: do not build the tests (on by default).
 
 = Running

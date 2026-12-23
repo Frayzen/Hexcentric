@@ -255,6 +255,44 @@ void moveNodesOntoInterfaces(const VoxelMesh &mesh, const std::vector<Box> &boxe
       infos[d].node = closestCornerTouchingAll(mesh, primaryOf, infos[d].node, boxesOf[d]);
 }
 
+/// The face-connected part of the voxels claimed by the box of `start`
+/// containing it, marked in `visited`.
+std::vector<VoxelId> claimedPart(const VoxelMesh &mesh, const PerVoxel<std::int32_t> &primaryOf,
+                                 VoxelId start, PerVoxel<char> &visited) {
+  std::vector<VoxelId> part{start};
+  visited[start] = 1;
+  for (std::size_t i = 0; i < part.size(); ++i)
+    for (const Axis axis : allAxes)
+      for (const int dir : {-1, +1}) {
+        const VoxelId n = mesh.neighbour(part[i], axis, dir);
+        if (n != EMPTY_VOXEL && !visited[n] && primaryOf[n] == primaryOf[start]) {
+          visited[n] = 1;
+          part.push_back(n);
+        }
+      }
+  return part;
+}
+
+/// Of the voxels claimed by each box, keeps only the largest face-connected
+/// part; the others are left unclaimed, for the flood.
+void keepLargestClaimedParts(const VoxelMesh &mesh, std::size_t boxCount,
+                             PerVoxel<std::int32_t> &primaryOf) {
+  std::vector<std::vector<std::vector<VoxelId>>> partsOf(boxCount);
+  PerVoxel<char> visited(mesh, 0);
+  for (VoxelId v = 0; v < mesh.voxelCount(); ++v)
+    if (primaryOf[v] != noBox && !visited[v])
+      partsOf[primaryOf[v]].push_back(claimedPart(mesh, primaryOf, v, visited));
+  for (auto &parts : partsOf) {
+    const auto largest = std::max_element(parts.begin(), parts.end(), [](const auto &x, const auto &y) {
+      return x.size() < y.size();
+    });
+    for (auto it = parts.begin(); it != parts.end(); ++it)
+      if (it != largest)
+        for (const VoxelId v : *it)
+          primaryOf[v] = noBox;
+  }
+}
+
 /// Breadth first from every claimed voxel at once, so that the primary
 /// regions grow evenly.
 void floodUnclaimedVoxels(const VoxelMesh &mesh, PerVoxel<std::int32_t> &primaryOf) {
@@ -605,44 +643,42 @@ private:
     return false;
   }
 
-  /// The primary regions of the 4 voxels around a grid edge, the voxel v
-  /// counted as `vRegion`.
-  std::set<std::int32_t> regionsAround(const Index3 &low, int axis, VoxelId v,
-                                       std::int32_t vRegion) const {
-    std::set<std::int32_t> regions;
-    for (const Index3 &cell : VoxelMesh::cellsAroundEdge(low, axisFromIndex(axis))) {
-      const VoxelId n = mesh_.voxelAt(cell);
-      const std::int32_t region = n == v ? vRegion : n == EMPTY_VOXEL ? noBox : primaryOf_[n];
-      if (region != noBox)
-        regions.insert(region);
-    }
-    return regions;
+  /// The primary region of the voxel at `cell` once v is swapped: noBox
+  /// for an empty cell.
+  std::int32_t regionAfterSwap(const Index3 &cell, VoxelId v) const {
+    const VoxelId n = mesh_.voxelAt(cell);
+    return n == v ? otherSide(v) : n == EMPTY_VOXEL ? noBox : primaryOf_[n];
   }
 
-  /// Whether swapping the voxel changes the primary regions around one of
-  /// its 12 grid edges where 3 or more meet, before or after the swap: it
-  /// would break a junction line or create one.
-  bool changesAJunction(VoxelId v) const {
+  /// Whether, once v is swapped, two voxels of one primary region touch only
+  /// along one of v's 12 grid edges (the 2 other voxels around it are in
+  /// other primary regions or empty).
+  bool leavesEdgeContact(VoxelId v) const {
     const Index3 &cell = mesh_.position(v);
     for (int axis = 0; axis < 3; ++axis)
       for (int c = 0; c < 8; ++c) {
         const Index3 offset = VoxelMesh::cubeCornerOffset(c);
         if (offset[axis] != 0)
           continue;
-        const auto before = regionsAround(cell + offset, axis, v, primaryOf_[v]);
-        const auto after = regionsAround(cell + offset, axis, v, otherSide(v));
-        if ((before.size() >= 3 || after.size() >= 3) && before != after)
-          return true;
+        std::array<std::int32_t, 4> region;
+        const auto cells = VoxelMesh::cellsAroundEdge(cell + offset, axisFromIndex(axis));
+        for (int i = 0; i < 4; ++i)
+          region[i] = regionAfterSwap(cells[i], v);
+        // cellsAroundEdge: 0 and 3 are diagonal, so are 1 and 2.
+        for (const auto &[a, b, x, y] : {std::array<int, 4>{0, 3, 1, 2}, std::array<int, 4>{1, 2, 0, 3}})
+          if (region[a] != noBox && region[a] == region[b] && region[x] != region[a] &&
+              region[y] != region[a])
+            return true;
       }
     return false;
   }
 
   /// An interface voxel more than minDistance on the wrong side, touching no
-  /// node, not assigned by an internal edge and changing no junction.
+  /// node, not assigned by an internal edge, and leaving no two voxels of a
+  /// primary region touching only along an edge.
   bool isSwappable(VoxelId v) const {
     return isInterfaceVoxel(v) && !touchesANode(v) && !pinned_.count(v) &&
-           wrongSideDistance(v) > minDistance &&
-           !changesAJunction(v);
+           wrongSideDistance(v) > minDistance && !leavesEdgeContact(v);
   }
 
   void push(VoxelId v) {
@@ -1356,6 +1392,7 @@ void VoxelMeshCutter::computePrimaryRegions() {
   try {
     assignClaimedVoxels(mesh_, duals, infos, claims, result.primaryOf);
     claimNodeVoxels(mesh_, boxes, infos, result.primaryOf);
+    keepLargestClaimedParts(mesh_, boxes.size(), result.primaryOf);
     result.claimedPrimaryOf = result.primaryOf;
     result.unclaimedVoxels = static_cast<std::size_t>(
         std::count(result.primaryOf.begin(), result.primaryOf.end(), noBox));

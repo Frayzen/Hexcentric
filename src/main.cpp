@@ -168,8 +168,9 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
     return false;
   }
   // Each axis is tried and undone; the one leaving the highest average scaled
-  // Jacobian is kept. A cut whose build fails anywhere (any error while
-  // trying it) is invalid and skipped.
+  // Jacobian is kept. A cut refused (CutError) is skipped; a cut whose build
+  // fails otherwise is skipped too, or, with HEXCENTRIC_STOP_ON_FAILED_CUT,
+  // stops the run (`attempt` names it for the failure outputs in fail/).
   std::optional<VoxelMeshCutter::PlannedCut> best;
   double bestAverage = 0.0;
   for (const CutPlan::AxisCut &axisCut : plan.cuts) {
@@ -196,7 +197,11 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
     } catch (const CutError &e) {
       std::cout << "REJECTED, " << e.what() << "\n";
     } catch (const std::exception &e) {
+#ifdef HEXCENTRIC_STOP_ON_FAILED_CUT
+      throw;
+#else
       std::cout << "INVALID, " << e.what() << "\n";
+#endif
     }
   }
   if (best) {

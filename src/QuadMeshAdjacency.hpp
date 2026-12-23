@@ -8,10 +8,14 @@
 #include <utility>
 #include <vector>
 
-/// Edge adjacency of a QuadMesh: quads sharing an edge (the same two points)
-/// are neighbours. Non-manifold edges link all the quads around them. Lets
-/// generic algorithms (Flooder...) walk across a quad surface. The mesh must
-/// outlive this object and not change while it is used.
+/// Edge adjacency of the boundary quads of a set of voxels: quads sharing an
+/// edge (the same two points) are neighbours unless their normals are
+/// opposite, or they are two faces of one voxel whose diagonal voxel around
+/// the edge is in the set too (then 4 quads meet there: two voxels of the set
+/// touch only along it). Quads must face outwards (quadNormal) and be axis
+/// aligned.
+/// Lets generic algorithms (Flooder...) walk across a quad surface. The mesh
+/// must outlive this object and not change while it is used.
 class QuadMeshAdjacency
 {
 public:
@@ -38,20 +42,49 @@ public:
         return {quad[e], quad[(e + 1) % 4]};
     }
 
-    /// Calls f(neighbour, a, b) for each quad sharing edge (a, b) with quad q.
+    /// Calls f(neighbour, a, b) for each quad sharing edge (a, b) with quad q
+    /// on the same sheet.
     template <typename F>
     void forEachNeighbour(QuadId q, F&& f) const
     {
         for (int e = 0; e < 4; ++e)
         {
             const auto [a, b] = edge(q, e);
-            for (const QuadId n : quadsOfEdge_.at(edgeKey(a, b)))
-                if (n != q)
+            const std::vector<QuadId>& around = quadsOfEdge_.at(edgeKey(a, b));
+            for (const QuadId n : around)
+                if (n != q && areNeighbours(q, n, a, b, around.size()))
                     f(n, a, b);
         }
     }
 
 private:
+    /// Quads q and n around edge (a, b), where `quadsAround` quads meet.
+    bool areNeighbours(QuadId q, QuadId n, PointId a, PointId b, std::size_t quadsAround) const
+    {
+        const double alignment = quadNormal(mesh_, q).dot(quadNormal(mesh_, n));
+        if (alignment != 0.0)
+            return alignment > 0.0;
+        // Two faces of one voxel: its diagonal voxel is in the set exactly
+        // when its own 2 faces meet there too.
+        return !isSameVoxel(q, n, a, b) || quadsAround <= 2;
+    }
+
+    /// Whether perpendicular quads q and n around edge (a, b) are faces of the
+    /// same voxel: n lies behind q, against q's outward normal.
+    bool isSameVoxel(QuadId q, QuadId n, PointId a, PointId b) const
+    {
+        const Eigen::Vector3d edgeMiddle = 0.5 * (mesh_.point(a) + mesh_.point(b));
+        return (centroid(n) - edgeMiddle).dot(quadNormal(mesh_, q)) < 0.0;
+    }
+
+    Eigen::Vector3d centroid(QuadId q) const
+    {
+        Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+        for (const PointId p : mesh_.cell(q))
+            sum += mesh_.point(p);
+        return sum / 4.0;
+    }
+
     static std::uint64_t edgeKey(PointId a, PointId b)
     {
         if (a > b)
