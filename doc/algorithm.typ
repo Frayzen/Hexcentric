@@ -29,7 +29,7 @@ primary region. The meaning of each exported field is in `main.typ`.]
   [3. Cut], [Split dual regions along a plane; update adjacency and visibility.], [@cut],
   [4. Primary regions], [Group dual regions into boxes; give each dual region a node; join nodes by edge paths; label skin quads by box side.], [@primary],
   [5. Parametrize], [Map every primary region onto the unit cube (harmonic map); measure its quality.], [@cubifier],
-  [6. Choose next cut], [Grow a cluster from the lowest heuristic (parametric volume times the mean of the normalized distortion and the scaled Jacobian, both 1 on the primary regions' boundaries) until it reaches a second dual region; cut halfway between where the two dual regions meet and the furthest boundary, along whichever of X, Y and Z leaves the highest average scaled Jacobian.], [@next],
+  [6. Choose next cut], [Grow a cluster from the lowest heuristic (the next lowest in the same dual region if it allows no cut; parametric volume times the mean of the normalized distortion and the scaled Jacobian, both 1 on the primary regions' boundaries) until it reaches a second dual region; cut halfway between where the two dual regions meet and the furthest boundary, along whichever of X, Y and Z leaves the highest average scaled Jacobian.], [@next],
   [7. Repeat], [Steps 3 to 6, `cuts` times.], [@loop],
   [8. Export], [Write everything as `.vtu` / `.pvd`.], [@export],
 )
@@ -366,10 +366,12 @@ split into patches by its 12 edge paths: a flood over skin quads sharing an
 edge, never crossing a grid edge of a path. Two skin quads sharing a grid
 edge are neighbours unless their normals are opposite, or they are two faces
 of one voxel whose diagonal voxel around the edge is in the primary region
-too (`QuadMeshAdjacency`). Where two voxels of the region touch only along a
-grid edge, the flood thus goes around each of the 2 other cells (interface
-quads with interface quads, surface with surface), never around a voxel's
-corner from one to the other. Each box edge has the axis along
+too, or faces of two such diagonal voxels going around an empty cell
+(`QuadMeshAdjacency`). Where two voxels of the region touch only along a
+grid edge, the flood thus only goes around the other cells that are voxels
+of another region (interface quads with interface quads), never around a
+voxel's corner from surface to interface, nor around an empty cell from one
+part of the skin to another merely touching it. Each box edge has the axis along
 which its two nodes are adjacent. A patch's normal is along the one axis
 missing among the axes of the edges bordering it, towards the end of the box
 (low or high along that axis) all of those edges are on.
@@ -487,7 +489,11 @@ heuristic is the voxel field `cutHeuristic` of `_heuristic.vtu`, see @next.
   parametrization..., printed `INVALID`). With the CMake option
   `HEXCENTRIC_SKIP_FAILED_CUTS=OFF`, such an other error stops the run
   instead: the failure outputs write the state with that cut applied in
-  `fail/`. If no axis works: stop.
+  `fail/`. If no axis works, the next voxel by increasing
+  `smoothedHeuristic` in the same dual region as the first start becomes the
+  start and the step is repeated (its plan
+  printed only if it has an allowed cut not tried yet; a cut that already
+  failed is not tried again). If no voxel of that dual region gives a cut: stop.
 + *End*: the run prints the average scaled Jacobian of the final primary
   regions as `AVERAGE SCALED JACOBIAN : <value>`.
 

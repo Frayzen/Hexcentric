@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CellMesh.hpp"
+#include "MeshRegionBoundaries.hpp"
 #include "MeshTraits.hpp"
 
 #include <cstdint>
@@ -8,12 +9,12 @@
 #include <utility>
 #include <vector>
 
-/// Edge adjacency of the boundary quads of a set of voxels: quads sharing an
-/// edge (the same two points) are neighbours unless their normals are
-/// opposite, or they are two faces of one voxel whose diagonal voxel around
-/// the edge is in the set too (then 4 quads meet there: two voxels of the set
-/// touch only along it). Quads must face outwards (quadNormal) and be axis
-/// aligned.
+/// Edge adjacency of the boundary quads of a set of voxels
+/// (MeshRegionBoundaries): quads sharing an edge (the same two points) are
+/// neighbours unless their normals are opposite, or, where two voxels of the
+/// set touch only along the edge (4 quads meet there), they are two faces of
+/// one of them, or faces of both going around an empty cell. Quads must face
+/// outwards (quadNormal) and be axis aligned.
 /// Lets generic algorithms (Flooder...) walk across a quad surface. The mesh
 /// must outlive this object and not change while it is used.
 class QuadMeshAdjacency
@@ -64,9 +65,13 @@ private:
         const double alignment = quadNormal(mesh_, q).dot(quadNormal(mesh_, n));
         if (alignment != 0.0)
             return alignment > 0.0;
-        // Two faces of one voxel: its diagonal voxel is in the set exactly
-        // when its own 2 faces meet there too.
-        return !isSameVoxel(q, n, a, b) || quadsAround <= 2;
+        // 4 quads meet exactly when the diagonal voxels are both in the set.
+        const bool diagonalInSet = quadsAround > 2;
+        if (isSameVoxel(q, n, a, b))
+            return !diagonalInSet;
+        // Faces of two diagonal voxels both facing the cell they go around:
+        // it must be a voxel of another region, not empty.
+        return !diagonalInSet || mesh_.group(q) == MeshRegionBoundaries::Interface;
     }
 
     /// Whether perpendicular quads q and n around edge (a, b) are faces of the

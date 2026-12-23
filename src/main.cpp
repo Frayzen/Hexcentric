@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -113,10 +114,10 @@ void makeFirstCut(VoxelMeshCutter &cutter, Attempt &attempt) {
   printSummary(cutter);
 }
 
-void printPlan(int step, const VoxelMeshCutter &cutter, const CutHeuristic &heuristic,
-               const CutPlan &plan) {
+void printPlan(int step, std::size_t rank, const VoxelMeshCutter &cutter,
+               const CutHeuristic &heuristic, const CutPlan &plan) {
   const VoxelMesh &mesh = cutter.mesh();
-  std::cout << "Step " << step << ": lowest smoothedHeuristic "
+  std::cout << "Step " << step << ": smoothedHeuristic #" << rank + 1 << " "
             << heuristic.smoothedHeuristic[plan.start] << " at voxel "
             << formatCell(mesh.position(plan.start)) << " (primary region " << plan.primary
             << "), cluster of " << plan.cluster.size() << " / " << plan.regionVoxels
@@ -151,26 +152,26 @@ Trial tryCut(VoxelMeshCutter &cutter, const VoxelMeshCutter::PlannedCut &cut) {
   return trial;
 }
 
-/// Plans and makes the next cut, validated. Returns false when no cut could
-/// be made.
-bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
-                       Attempt &attempt) {
-  const CutHeuristic heuristic = computeCutHeuristic(cutter, cubifiers);
-  const CutPlan plan = planNextCut(cutter, heuristic);
-  if (plan.start == EMPTY_VOXEL) {
-    std::cout << "Step " << step << ": no heuristic, stopping\n";
-    return false;
-  }
-  printPlan(step, cutter, heuristic, plan);
-  if (plan.cuts.empty()) {
-    std::cout << "  the cluster reached no second dual region, or no axis has a link to cut: "
-                 "stopping\n";
-    return false;
-  }
-  // Each axis is tried and undone; the one leaving the highest average scaled
-  // Jacobian is kept. A cut refused (CutError) is skipped; a cut whose build
-  // fails otherwise is skipped too, or, with HEXCENTRIC_STOP_ON_FAILED_CUT,
-  // stops the run (`attempt` names it for the failure outputs in fail/).
+using TriedCuts = std::set<std::pair<VoxelId, int>>;
+
+bool isTried(const TriedCuts &tried, const VoxelMeshCutter::PlannedCut &cut) {
+  return tried.count({cut.seed, axisIndex(cut.axis)}) > 0;
+}
+
+/// Whether the plan has an allowed cut not tried yet.
+bool hasNewCut(const CutPlan &plan, const TriedCuts &tried) {
+  return std::any_of(plan.cuts.begin(), plan.cuts.end(), [&](const CutPlan::AxisCut &cut) {
+    return cut.allowed && !isTried(tried, cut.halfway);
+  });
+}
+
+/// Tries each allowed axis cut of the plan (undone after), and returns the
+/// one leaving the highest average scaled Jacobian. A cut refused
+/// (CutError) is skipped; a cut whose build fails otherwise is skipped too,
+/// or, with HEXCENTRIC_STOP_ON_FAILED_CUT, stops the run (`attempt` names it
+/// for the failure outputs in fail/). Cuts that did not work go to `tried`.
+std::optional<VoxelMeshCutter::PlannedCut> bestCut(VoxelMeshCutter &cutter, const CutPlan &plan,
+                                                   TriedCuts &tried, Attempt &attempt) {
   std::optional<VoxelMeshCutter::PlannedCut> best;
   double bestAverage = 0.0;
   for (const CutPlan::AxisCut &axisCut : plan.cuts) {
@@ -181,6 +182,10 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
               << ": ";
     if (!axisCut.allowed) {
       std::cout << "NOT ALLOWED, " << cutter.cutRefusal(cut.seed, cut.axis) << "\n";
+      continue;
+    }
+    if (isTried(tried, cut)) {
+      std::cout << "already failed\n";
       continue;
     }
     attempt = {cut};
@@ -194,6 +199,7 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
         best = cut;
         bestAverage = average;
       }
+      continue;
     } catch (const CutError &e) {
       std::cout << "REJECTED, " << e.what() << "\n";
     } catch (const std::exception &e) {
@@ -203,15 +209,51 @@ bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubi
       std::cout << "INVALID, " << e.what() << "\n";
 #endif
     }
+    tried.insert({cut.seed, axisIndex(cut.axis)});
   }
-  if (best) {
-    std::cout << "  keeping the cut along " << axisName(best->axis) << " after voxel "
-              << formatCell(cutter.mesh().position(best->seed)) << "\n";
-    attempt = {*best};
-    cutter.cutValid(best->seed, best->axis);
-    return true;
+  return best;
+}
+
+/// The voxels by increasing smoothedHeuristic, kept to the dual region of the
+/// lowest one.
+std::vector<VoxelId> startsInLowestDual(const VoxelMeshCutter &cutter,
+                                        const CutHeuristic &heuristic) {
+  std::vector<VoxelId> starts = voxelsByHeuristic(heuristic);
+  if (starts.empty())
+    return starts;
+  const MeshRegion *dual = &cutter.dualRegionOf(starts.front());
+  starts.erase(std::remove_if(starts.begin(), starts.end(),
+                              [&](VoxelId v) { return &cutter.dualRegionOf(v) != dual; }),
+               starts.end());
+  return starts;
+}
+
+/// Plans and makes the next cut, validated: clusters are grown from the
+/// voxels of the lowest smoothedHeuristic's dual region, by increasing
+/// smoothedHeuristic, until one allows a cut. Returns false when none does.
+bool makeAutomaticStep(int step, VoxelMeshCutter &cutter, const std::vector<Cubifier> &cubifiers,
+                       Attempt &attempt) {
+  const CutHeuristic heuristic = computeCutHeuristic(cutter, cubifiers);
+  const std::vector<VoxelId> starts = startsInLowestDual(cutter, heuristic);
+  if (starts.empty()) {
+    std::cout << "Step " << step << ": no heuristic, stopping\n";
+    return false;
   }
-  std::cout << "  no axis worked, stopping\n";
+  TriedCuts tried;
+  for (std::size_t rank = 0; rank < starts.size(); ++rank) {
+    const CutPlan plan = planCutFrom(cutter, heuristic, starts[rank]);
+    if (!hasNewCut(plan, tried))
+      continue; // no second dual region, no allowed cut, or only failed ones
+    printPlan(step, rank, cutter, heuristic, plan);
+    if (const auto best = bestCut(cutter, plan, tried, attempt)) {
+      std::cout << "  keeping the cut along " << axisName(best->axis) << " after voxel "
+                << formatCell(cutter.mesh().position(best->seed)) << "\n";
+      attempt = {*best};
+      cutter.cutValid(best->seed, best->axis);
+      return true;
+    }
+  }
+  std::cout << "Step " << step << ": no cluster of the dual region allows a cut, stopping\n";
   return false;
 }
 

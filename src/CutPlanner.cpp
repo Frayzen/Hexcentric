@@ -48,14 +48,6 @@ PerVoxel<double> smoothed(const VoxelMesh &mesh, const PerVoxel<double> &value) 
   return result;
 }
 
-VoxelId lowestValue(const CutHeuristic &heuristic) {
-  const PerVoxel<double> &value = heuristic.smoothedHeuristic;
-  VoxelId lowest = EMPTY_VOXEL;
-  for (VoxelId v = 0; v < static_cast<VoxelId>(value.size()); ++v)
-    if (!std::isnan(value[v]) && (lowest == EMPTY_VOXEL || value[v] < value[lowest]))
-      lowest = v;
-  return lowest;
-}
 
 /// Grows from `start` inside its primary region, always taking the
 /// neighbour with the lowest smoothedHeuristic, up to and including the first
@@ -246,13 +238,27 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
   return heuristic;
 }
 
+std::vector<VoxelId> voxelsByHeuristic(const CutHeuristic &heuristic) {
+  const PerVoxel<double> &value = heuristic.smoothedHeuristic;
+  std::vector<VoxelId> voxels;
+  for (VoxelId v = 0; v < static_cast<VoxelId>(value.size()); ++v)
+    if (!std::isnan(value[v]))
+      voxels.push_back(v);
+  std::stable_sort(voxels.begin(), voxels.end(),
+                   [&](VoxelId a, VoxelId b) { return value[a] < value[b]; });
+  return voxels;
+}
+
 CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic) {
+  const std::vector<VoxelId> voxels = voxelsByHeuristic(heuristic);
+  return voxels.empty() ? CutPlan{} : planCutFrom(cutter, heuristic, voxels.front());
+}
+
+CutPlan planCutFrom(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic, VoxelId start) {
   const VoxelMesh &mesh = cutter.mesh();
 
   CutPlan plan;
-  plan.start = lowestValue(heuristic);
-  if (plan.start == EMPTY_VOXEL)
-    return plan;
+  plan.start = start;
   plan.primary = heuristic.primary[plan.start];
   plan.regionVoxels = cutter.primaryRegions()[static_cast<std::size_t>(plan.primary)].region->size();
   plan.startDual = &cutter.dualRegionOf(plan.start);

@@ -49,4 +49,6 @@ To find the faces:
 - two boundary quads are neighbours only if:
     * they share an edge
     * they do not have opposite signed normal.
-    * if they have different unsigned normal and share the same voxel, the diagonal voxel needs to be empty or belong to a different primary region. 
+    * if they have different unsigned normal and share the same voxel, the diagonal voxel needs to be empty or belong to a different primary region.
+    * if they have different unsigned normal and belong to two diagonal voxels (they go around one of the 2 other cells of the edge), that cell must belong to another primary region (not be empty).
+

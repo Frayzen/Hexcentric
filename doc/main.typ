@@ -275,7 +275,8 @@ How the next automatic step is chosen (`algorithm.typ`, "Choosing the next
 cut"): the parametric volume times the mean of the normalized distortion and
 the scaled Jacobian (both 1 on the primary regions' boundaries,
 `cutHeuristic`), averaged with its face neighbours (`smoothedHeuristic`), then
-a cluster grown from its lowest value until it reaches a
+a cluster grown from its lowest value (the next lowest in the same dual region
+while a cluster allows no cut) until it reaches a
 second dual region; its barycenter projected onto the faces the two dual
 regions share (A); per axis, a cut halfway between A and the furthest
 boundary, each tried and undone, keeping the one that leaves the highest

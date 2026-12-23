@@ -45,8 +45,8 @@ CutHeuristic computeCutHeuristic(const VoxelMeshCutter &cutter,
 /// the furthest boundary. The caller tries each allowed one and keeps the
 /// one giving the highest averageScaledJacobian().
 struct CutPlan {
-  /// The voxel with the lowest smoothedHeuristic (ties: lowest id), or
-  /// EMPTY_VOXEL when no voxel has one.
+  /// The voxel the cluster is grown from (by default the lowest
+  /// smoothedHeuristic, ties: lowest id), or EMPTY_VOXEL when no voxel has one.
   VoxelId start = EMPTY_VOXEL;
   /// Its primary region and that region's voxel count.
   int primary = -1;
@@ -97,7 +97,12 @@ struct CutPlan {
   std::vector<AxisCut> cuts;
 };
 
+/// The voxels with a smoothedHeuristic, from the lowest (ties: lowest id).
+std::vector<VoxelId> voxelsByHeuristic(const CutHeuristic &heuristic);
+/// The plan grown from the lowest smoothedHeuristic (empty if none).
 CutPlan planNextCut(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic);
+/// The plan grown from voxel `start`.
+CutPlan planCutFrom(const VoxelMeshCutter &cutter, const CutHeuristic &heuristic, VoxelId start);
 
 /// Mean of `heuristic.scaledJacobian` (1 on the primary regions' boundaries)
 /// over the voxels that have a hexahedron; NaN if none has.

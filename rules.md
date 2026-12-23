@@ -12,6 +12,7 @@ For the heuristic we will stick to something simple:
 - We will try every 3 axis to cut succesively and retain the one that maximizes the average scaledJacobian. If any cut leaves a dual region without child nor parent, a cut is added in the middle of the dual region using the adjacency axis as cut normal. Then, if a build fails anywhere, the initial cut is assumed invalid and skipped.
 - Along the cut axis, we find the furthest boundary (or cutting plane) in the + or - direction. 
 - We cut right between A and this furthest boundary if it is allowed (see next section)
+- If the current cluster does not allow any cut, we chose the second minimum heuristic in the same dual region and repeat.
 - At the end, please output the average scaledJacobian obtained as "AVERAGE SCALED JACOBIAN : XXX"
 
 Allowed cut (from a voxel "seed")
